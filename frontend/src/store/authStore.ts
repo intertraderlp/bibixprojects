@@ -23,13 +23,17 @@ export const useAuthStore = create<AuthState>((set) => ({
   login: async (email, password) => {
     const { data } = await api.post('/auth/login', { email, password });
     localStorage.setItem('token', data.token);
-    set({ user: data.user });
+    // The login response omits the permissions map — fetch the full user so the
+    // sidebar/modules are filtered correctly immediately (not only after a refresh).
+    try { const me = await api.get('/auth/me'); set({ user: me.data }); }
+    catch { set({ user: data.user }); }
   },
 
   register: async (name, email, password) => {
     const { data } = await api.post('/auth/register', { name, email, password });
     localStorage.setItem('token', data.token);
-    set({ user: data.user });
+    try { const me = await api.get('/auth/me'); set({ user: me.data }); }
+    catch { set({ user: data.user }); }
   },
 
   logout: () => {
