@@ -64,7 +64,9 @@ export const useAuthStore = create<AuthState>((set) => ({
     if (!user) return false;
     if (user.role === 'super_admin' || user.role === 'admin') return true;
     const perms: Partial<Record<AppModule, boolean>> = user.permissions ?? {};
-    // If the key is absent → default allow (backward compatible)
+    // VideoVue is opt-in: non-admins need it granted explicitly (absent = no access).
+    if (module === 'videovue') return perms.videovue === true;
+    // Every other module is opt-out: if the key is absent → default allow (backward compatible)
     return perms[module] !== false;
   },
 }));

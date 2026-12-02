@@ -37,6 +37,20 @@ const { authenticate, requireAdmin, JWT_SECRET } = require('../middleware/auth')
 
 const router = express.Router();
 
+// VideoVue management is opt-in: admins/super_admins always pass; every other
+// user needs the `videovue` permission flag set explicitly to true. (Unlike the
+// opt-out modules, absence here means "no access", so access is only ever
+// granted deliberately from User Management.) Use after authenticate.
+function requireVideoVue(req, res, next) {
+  const u = db.prepare('SELECT role, permissions FROM users WHERE id = ?').get(req.user.id);
+  if (!u) return res.status(401).json({ error: 'Unauthorized' });
+  if (u.role === 'admin' || u.role === 'super_admin') return next();
+  let perms = {};
+  try { perms = JSON.parse(u.permissions || '{}'); } catch { /* malformed → no access */ }
+  if (perms.videovue === true) return next();
+  return res.status(403).json({ error: 'VideoVue access required' });
+}
+
 const VIDEOS_DIR = path.join(__dirname, '../../data/videos');
 const INCOMING_DIR = path.join(VIDEOS_DIR, '_incoming');
 fs.mkdirSync(INCOMING_DIR, { recursive: true });
@@ -247,13 +261,13 @@ router.post('/watch/:share/play-token', requireExtensionOrigin, (req, res) => {
 });
 
 // ── Routes: admin library (Videos page in Bibix) ───────────────────────────────
-router.get('/', authenticate, requireAdmin, (req, res) => {
+router.get('/', authenticate, requireVideoVue, (req, res) => {
   const rows = db.prepare('SELECT * FROM videos ORDER BY created_at DESC').all();
   res.json({ videos: rows.map(v => adminRow(req, v)), ffmpeg: !!FFMPEG });
 });
 
 // POST /api/videos — admin upload (multipart field "file", optional title/description)
-router.post('/', authenticate, requireAdmin, (req, res) => {
+router.post('/', authenticate, requireVideoVue, (req, res) => {
   if (!FFMPEG) return res.status(500).json({ error: 'ffmpeg is not installed on the server' });
   upload.single('file')(req, res, (err) => {
     if (err) return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? `File too large (max ${Math.round(MAX_UPLOAD_BYTES / 1048576)} MB)` : err.message });
@@ -268,21 +282,21 @@ router.post('/', authenticate, requireAdmin, (req, res) => {
   });
 });
 
-router.get('/:id', authenticate, requireAdmin, (req, res) => {
+router.get('/:id', authenticate, requireVideoVue, (req, res) => {
   const v = db.prepare('SELECT * FROM videos WHERE id = ?').get(req.params.id);
   if (!v) return res.status(404).json({ error: 'Not found' });
   res.json(adminRow(req, v));
 });
 
 // Regenerate the share link (old link stops working immediately).
-router.post('/:id/share/rotate', authenticate, requireAdmin, (req, res) => {
+router.post('/:id/share/rotate', authenticate, requireVideoVue, (req, res) => {
   const v = db.prepare('SELECT * FROM videos WHERE id = ?').get(req.params.id);
   if (!v) return res.status(404).json({ error: 'Not found' });
   db.prepare('UPDATE videos SET share_token = ? WHERE id = ?').run(newShareToken(), v.id);
   res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(v.id)));
 });
 
-router.put('/:id', authenticate, requireAdmin, (req, res) => {
+router.put('/:id', authenticate, requireVideoVue, (req, res) => {
   const v = db.prepare('SELECT * FROM videos WHERE id = ?').get(req.params.id);
   if (!v) return res.status(404).json({ error: 'Not found' });
   const title = (req.body.title ?? v.title).toString().trim() || v.title;
@@ -292,7 +306,7 @@ router.put('/:id', authenticate, requireAdmin, (req, res) => {
   res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(v.id)));
 });
 
-router.delete('/:id', authenticate, requireAdmin, (req, res) => {
+router.delete('/:id', authenticate, requireVideoVue, (req, res) => {
   const v = db.prepare('SELECT * FROM videos WHERE id = ?').get(req.params.id);
   if (!v) return res.status(404).json({ error: 'Not found' });
   db.prepare('DELETE FROM video_plays WHERE video_id = ?').run(v.id);
@@ -302,7 +316,7 @@ router.delete('/:id', authenticate, requireAdmin, (req, res) => {
 });
 
 // Thumbnail for the admin list
-router.get('/:id/thumb.jpg', authenticate, requireAdmin, (req, res) => {
+router.get('/:id/thumb.jpg', authenticate, requireVideoVue, (req, res) => {
   const p = path.join(videoDir(req.params.id), 'thumb.jpg');
   if (!fs.existsSync(p)) return res.status(404).end();
   res.setHeader('Cache-Control', 'private, max-age=3600');
@@ -338,7 +352,7 @@ router.get('/:id/hls/:seg', requirePlayToken, (req, res) => {
 });
 
 // Admin: who watched what
-router.get('/:id/views', authenticate, requireAdmin, (req, res) => {
+router.get('/:id/views', authenticate, requireVideoVue, (req, res) => {
   const rows = db.prepare('SELECT created_at, extension_id, ip, user_agent FROM video_plays WHERE video_id = ? ORDER BY created_at DESC LIMIT 200').all(req.params.id);
   res.json({ views: rows });
 });

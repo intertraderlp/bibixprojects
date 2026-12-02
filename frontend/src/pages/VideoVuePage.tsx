@@ -48,6 +48,8 @@ const statusPill: Record<VideoRow['status'], string> = {
 export default function VideoVuePage() {
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  // VideoVue is opt-in for non-admins: granted explicitly from User Management.
+  const canUse = isAdmin || user?.permissions?.videovue === true;
   const [videos, setVideos] = useState<VideoRow[]>([]);
   const [ffmpeg, setFfmpeg] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -70,7 +72,7 @@ export default function VideoVuePage() {
     } finally { setLoading(false); }
   };
 
-  useEffect(() => { if (isAdmin) load(); else setLoading(false); }, [isAdmin]);
+  useEffect(() => { if (canUse) load(); else setLoading(false); }, [canUse]);
   // Poll while something is processing.
   useEffect(() => {
     if (!videos.some(v => v.status === 'processing')) return;
@@ -118,12 +120,12 @@ export default function VideoVuePage() {
     try { const { data } = await api.get(`/videos/${v.id}/views`); setViewsFor({ v, rows: data.views || [] }); } catch { toast.error('Failed'); }
   };
 
-  if (!isAdmin) {
+  if (!canUse) {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="text-center">
           <Shield size={48} className="text-gray-300 mx-auto mb-3" />
-          <p className="text-gray-500">Admin access required</p>
+          <p className="text-gray-500">VideoVue access required</p>
         </div>
       </div>
     );

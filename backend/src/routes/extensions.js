@@ -18,6 +18,7 @@ const EXTENSIONS = [
   { key: 'instagram', name: 'Instagram Assistant', dir: 'extensions/instagram', blurb: 'Engagement, DMs and insights automation for Instagram.' },
   { key: 'tiktok',    name: 'TikTok Assistant',    dir: 'extension-tiktok',     blurb: 'TikTok engagement automation.' },
   { key: 'idealista', name: 'Idealista Scraper',   dir: 'extension-idealista',  blurb: 'Scrape idealista listings straight into a Bibix board.' },
+  { key: 'videovue',  name: 'VideoVue',            dir: 'extension-video',      blurb: 'Watch protected VideoVue share links. Viewers need this installed to play.' },
 ];
 
 function extDir(cfg) { return path.join(REPO_ROOT, cfg.dir); }

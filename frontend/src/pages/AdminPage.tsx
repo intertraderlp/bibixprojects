@@ -27,7 +27,12 @@ const MODULES: { id: AppModule; label: string; description: string; emoji: strin
   { id: 'marketing',  label: 'Marketing',            description: 'Social media and campaigns',      emoji: '📣' },
   { id: 'extensions', label: 'Extensions Download',   description: 'Download & install browser extensions', emoji: '🧩' },
   { id: 'chats',      label: 'Chats',                description: 'WhatsApp & Telegram with AI translation (PWA)', emoji: '💬' },
+  { id: 'videovue',   label: 'VideoVue',             description: 'Upload & manage protected videos (off unless granted)', emoji: '🎬' },
 ];
+
+// Opt-in modules: OFF for non-admins unless granted (true). Everything else is
+// opt-out (absent = allowed), so keep this set tiny and explicit.
+const OPT_IN_MODULES = new Set<string>(['videovue']);
 
 // Sub-modules nested under "marketing" → toggleable when marketing is on.
 const MARKETING_CHILDREN: { key: string; label: string; description: string; emoji: string }[] = [
@@ -40,6 +45,7 @@ const EXTENSION_CHILDREN: { key: string; label: string; description: string; emo
   { key: 'extensions.instagram', label: 'Instagram', description: 'Instagram Assistant extension', emoji: '📷' },
   { key: 'extensions.tiktok',    label: 'TikTok',    description: 'TikTok Assistant extension',    emoji: '🎵' },
   { key: 'extensions.idealista', label: 'Idealista', description: 'Idealista Scraper extension',   emoji: '🏠' },
+  { key: 'extensions.videovue',  label: 'VideoVue',  description: 'VideoVue player extension',      emoji: '🎬' },
 ];
 // Tabs nested under "marketing.instagram" → visible in the Chrome extension popup.
 const INSTAGRAM_EXT_TABS: { key: string; label: string; description: string }[] = [
@@ -88,13 +94,13 @@ function PermissionsPanel({ user, canEdit, onClose, onSaved }: {
   const isElevated = user.role === 'super_admin' || user.role === 'admin';
 
   // Generic toggle works for any permission key (top-level or nested).
+  // Opt-in keys default OFF (true only when granted); all others default ON.
+  const isOn = (map: Record<string, boolean>, key: string) =>
+    OPT_IN_MODULES.has(key) ? map[key] === true : map[key] !== false;
   const toggleKey = (key: string) => {
-    setPerms(p => {
-      const current = p[key] !== false;
-      return { ...p, [key]: !current };
-    });
+    setPerms(p => ({ ...p, [key]: !isOn(p, key) }));
   };
-  const getKey = (key: string) => perms[key] !== false;
+  const getKey = (key: string) => isOn(perms, key);
 
   // Back-compat helpers for the AppModule-typed loop below.
   const toggle = (mod: AppModule) => toggleKey(mod);
@@ -834,7 +840,9 @@ export default function AdminPage() {
                       >
                         <div className="flex gap-1">
                           {MODULES.map(m => {
-                            const on = isElevated || (u.permissions ?? {})[m.id] !== false;
+                            const on = isElevated || (OPT_IN_MODULES.has(m.id)
+                              ? (u.permissions ?? {})[m.id] === true
+                              : (u.permissions ?? {})[m.id] !== false);
                             return (
                               <span key={m.id} title={m.label}
                                 className={`w-5 h-5 rounded flex items-center justify-center text-[11px] ${on ? 'bg-blue-100 text-blue-600' : 'bg-gray-100 text-gray-300'}`}>

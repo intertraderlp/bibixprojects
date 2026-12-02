@@ -82,7 +82,7 @@ export default function App() {
         <Route path="extensions" element={<ModuleRoute module="extensions"><ExtensionsPage /></ModuleRoute>} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="admin" element={<AdminPage />} />
-        <Route path="videovue" element={<VideoVuePage />} />
+        <Route path="videovue" element={<ModuleRoute module="videovue"><VideoVuePage /></ModuleRoute>} />
       </Route>
     </Routes>
   );
