@@ -17,19 +17,25 @@
   /* The stage starts 16:9 and is re-shaped to the video's own dimensions once metadata loads (portrait, square, cinema). */
   .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:16/9; display:grid; place-items:center; margin:0 auto; max-height:82vh; width:100%; }
   video { width:100%; height:100%; display:block; background:#000; object-fit:contain; }
-  .overlay { position:absolute; inset:0; display:grid; place-items:center; background:rgba(15,17,23,.92); padding:24px; text-align:center; }
+  /* Scrim is light enough to keep the video preview visible behind the message. */
+  .overlay { position:absolute; inset:0; display:grid; place-items:center; background:linear-gradient(to bottom, rgba(15,17,23,.45), rgba(15,17,23,.78)); padding:24px; text-align:center; }
   .box { max-width:460px; }
+  /* Frosted panel so the message stays readable on top of the thumbnail. */
+  .box.panel { background:rgba(10,12,18,.70); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); border:1px solid rgba(255,255,255,.09); border-radius:16px; padding:28px 26px; box-shadow:0 10px 40px rgba(0,0,0,.4); }
   .box h2 { margin:0 0 8px; font-size:20px; }
-  .box p { color:var(--muted); margin:0 0 16px; line-height:1.5; }
-  .btn { display:inline-block; padding:10px 16px; border-radius:8px; background:var(--red); color:#fff; text-decoration:none; font-weight:600; }
-  .btn.secondary { background:transparent; border:1px solid var(--line); color:var(--text); margin-left:8px; }
+  .box p { color:var(--muted); margin:0 0 18px; line-height:1.5; }
+  .box .ext-name { color:var(--text); font-weight:700; }
+  /* Blue "Add to Chrome" pill. */
+  .btn-add { display:inline-flex; align-items:center; gap:9px; padding:12px 24px; border-radius:9999px; background:#1a73e8; color:#fff; text-decoration:none; font-weight:600; font-size:15px; box-shadow:0 2px 12px rgba(26,115,232,.45); transition:background .15s; }
+  .btn-add:hover { background:#1b66c9; }
+  .btn-add svg { width:18px; height:18px; }
   .spinner { width:28px; height:28px; border:3px solid var(--line); border-top-color:var(--red); border-radius:50%; animation:spin 1s linear infinite; margin:0 auto 14px; }
   @keyframes spin { to { transform:rotate(360deg); } }
   h1 { font-size:20px; margin:16px 0 6px; text-align:center; }
   .muted { color:var(--muted); font-size:14px; line-height:1.5; text-align:center; }
   .error { color:#ff6b81; font-size:14px; margin-top:10px; }
   .hidden { display:none !important; }
-  .thumb { position:absolute; inset:0; background:center/cover no-repeat; opacity:.35; }
+  .thumb { position:absolute; inset:0; background:center/cover no-repeat; opacity:.6; }
 </style>
 </head>
 <body>
@@ -39,14 +45,16 @@
     <div id="thumb" class="thumb"></div>
     <video id="video" controls controlsList="nodownload" disablePictureInPicture playsinline class="hidden"></video>
     <div id="overlay" class="overlay">
-      <div class="box" id="checking"><div class="spinner"></div><p>Checking for the VideoVue extension…</p></div>
-      <div class="box hidden" id="install">
-        <h2>This video needs the VideoVue extension</h2>
-        <p>Install the free VideoVue browser extension in Chrome, then open this link again. The video plays right here, no account needed.</p>
-        <a class="btn" id="installLink" href="#" target="_blank" rel="noopener">Get the extension</a>
-        <a class="btn secondary" href="#" id="retry">I installed it</a>
+      <div class="box panel" id="checking"><div class="spinner"></div><p>Checking for the extension…</p></div>
+      <div class="box panel hidden" id="install">
+        <h2 id="installTitle">This video requires an extension to play</h2>
+        <p id="installSub">Add it to your browser, then open this link again — the video plays right here, no account needed.</p>
+        <a class="btn-add" id="installLink" href="#" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.66 5h8.66a5 5 0 0 1 4.52 2.87L20.5 5.4A10 10 0 0 0 12 2Zm9.33 5-5.3 9.18A5 5 0 0 1 12 17l-3.2 5.55A10 10 0 0 0 22 12a10 10 0 0 0-.67-5ZM7 12a5 5 0 0 0 7.2 4.5l-.03.05A5 5 0 0 1 7 12Zm-4.33-5A10 10 0 0 0 10.8 21.9L7 12a5 5 0 0 1 .34-6H2.67Z"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg>
+          Add to Chrome
+        </a>
       </div>
-      <div class="box hidden" id="fail"><h2 id="failTitle">Can’t play this video</h2><p id="failMsg"></p></div>
+      <div class="box panel hidden" id="fail"><h2 id="failTitle">Can’t play this video</h2><p id="failMsg"></p></div>
     </div>
   </div>
   <h1 id="vTitle"></h1>
@@ -60,9 +68,16 @@
   const share = location.pathname.split('/').filter(Boolean).pop() || '';
   document.querySelector('meta[name="bibix-video"]').content = share;
   const INSTALL_URL = (window.VIDEOVUE_INSTALL_URL || '/watch-assets/install.html');
-  $('installLink').href = INSTALL_URL;
 
   let hls = null, playToken = null, refreshTimer = null, gotExtension = false, pendingAsk = null;
+  // Which extension this video needs (filled from the metadata call; sensible default meanwhile).
+  let ext = { name: 'VideoVue', url: INSTALL_URL };
+  function applyExt() {
+    $('installLink').href = ext.url || INSTALL_URL;
+    $('installTitle').innerHTML = 'This video requires the <span class="ext-name"></span> extension to play';
+    $('installTitle').querySelector('.ext-name').textContent = '“' + (ext.name || 'VideoVue') + '”';
+  }
+  applyExt();
 
   function showBox(id) { for (const b of ['checking', 'install', 'fail']) $(b).classList.toggle('hidden', b !== id); $('overlay').classList.remove('hidden'); }
   function fail(title, msg) { $('failTitle').textContent = title; $('failMsg').textContent = msg || ''; showBox('fail'); }
@@ -75,6 +90,7 @@
     $('vTitle').textContent = d.title;
     $('vDesc').textContent = d.description || '';
     $('thumb').style.backgroundImage = `url(/api/videos/watch/${share}/thumb.jpg)`;
+    if (d.extension && d.extension.url) { ext = d.extension; applyExt(); }
     if (d.status !== 'ready') fail('Not ready yet', d.status === 'processing' ? 'This video is still being processed. Try again in a few minutes.' : 'This video failed to process.');
   }).catch(() => fail('Cannot reach the server'));
 
@@ -90,7 +106,9 @@
   }
   window.addEventListener('message', (e) => {
     if (e.source !== window || !e.data || typeof e.data.type !== 'string') return;
-    if (e.data.type === 'videovue:ready') { gotExtension = true; return; }
+    // Extension announced itself (e.g. just installed) → if we're on the install
+    // screen, retry automatically so it starts playing without another click.
+    if (e.data.type === 'videovue:ready') { gotExtension = true; if (!$('install').classList.contains('hidden')) start(); return; }
     // Our own 'videovue:request' also lands here; only a reply settles the pending ask.
     if (e.data.type !== 'videovue:token' && e.data.type !== 'videovue:error') return;
     if (!pendingAsk) return;
@@ -148,7 +166,6 @@
   }
   window.addEventListener('resize', fitStage);
 
-  $('retry').addEventListener('click', (e) => { e.preventDefault(); start(); });
   document.addEventListener('contextmenu', e => { if (e.target.closest('.stage')) e.preventDefault(); });
   // Give the content script a moment to load, then ask.
   setTimeout(start, 300);

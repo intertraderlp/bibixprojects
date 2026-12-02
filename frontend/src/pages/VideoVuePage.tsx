@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Video, Upload, Link2, RefreshCw, Trash2, Eye, Copy, Check, AlertCircle, Shield, Ban } from 'lucide-react';
+import { Video, Upload, Link2, RefreshCw, Trash2, Eye, Copy, Check, AlertCircle, Shield, Ban, Puzzle, Plus, Pencil, X, ExternalLink } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import api from '../api/client';
 import toast from 'react-hot-toast';
@@ -21,8 +21,11 @@ interface VideoRow {
   enabled: boolean;
   share_url: string;
   views: number;
+  extension_id: string | null;
+  extension: ExtDef | null;
 }
 interface ViewRow { created_at: string; extension_id: string | null; ip: string | null; user_agent: string | null }
+interface ExtDef { id: string; name: string; url: string; created_at?: string }
 
 function fmtSize(b: number | null) {
   if (!b) return '—';
@@ -61,6 +64,9 @@ export default function VideoVuePage() {
   const [viewsFor, setViewsFor] = useState<{ v: VideoRow; rows: ViewRow[] } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Extension catalogue (browser extensions a video can require to play).
+  const [exts, setExts] = useState<ExtDef[]>([]);
+  const [uploadExtId, setUploadExtId] = useState('');
 
   const load = async () => {
     try {
@@ -71,8 +77,11 @@ export default function VideoVuePage() {
       if (e.response?.status !== 403) toast.error('Failed to load videos');
     } finally { setLoading(false); }
   };
+  const loadExts = async () => {
+    try { const { data } = await api.get('/videos/ext'); setExts(data.extensions || []); } catch { /* ignore */ }
+  };
 
-  useEffect(() => { if (canUse) load(); else setLoading(false); }, [canUse]);
+  useEffect(() => { if (canUse) { load(); loadExts(); } else setLoading(false); }, [canUse]);
   // Poll while something is processing.
   useEffect(() => {
     if (!videos.some(v => v.status === 'processing')) return;
@@ -85,6 +94,7 @@ export default function VideoVuePage() {
     const fd = new FormData();
     fd.append('title', title.trim());
     fd.append('description', description.trim());
+    if (uploadExtId) fd.append('extension_id', uploadExtId);
     fd.append('file', file);
     setProgress(0);
     try {
@@ -118,6 +128,11 @@ export default function VideoVuePage() {
   };
   const showViews = async (v: VideoRow) => {
     try { const { data } = await api.get(`/videos/${v.id}/views`); setViewsFor({ v, rows: data.views || [] }); } catch { toast.error('Failed'); }
+  };
+  // Assign (or clear) which extension a video requires to play.
+  const setVideoExt = async (v: VideoRow, extId: string) => {
+    try { await api.put(`/videos/${v.id}`, { extension_id: extId }); load(); }
+    catch { toast.error('Failed to set extension'); }
   };
 
   if (!canUse) {
@@ -163,6 +178,14 @@ export default function VideoVuePage() {
                 <label className="block text-xs text-gray-500 mb-1">Description</label>
                 <textarea value={description} onChange={e => setDescription(e.target.value)} rows={3} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
               </div>
+              <div>
+                <label className="block text-xs text-gray-500 mb-1">Required extension <span className="text-gray-400">(which extension plays this video)</span></label>
+                <select value={uploadExtId} onChange={e => setUploadExtId(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+                  <option value="">Default (VideoVue install page)</option>
+                  {exts.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </select>
+                {exts.length === 0 && <p className="text-xs text-gray-400 mt-1">Add extensions below to choose one here.</p>}
+              </div>
             </div>
             <div className="flex flex-col">
               <div
@@ -193,6 +216,9 @@ export default function VideoVuePage() {
           </div>
         </div>
 
+        {/* Player extensions catalogue */}
+        <ExtManager exts={exts} onChange={loadExts} />
+
         {/* Library */}
         <div className="bg-white rounded-xl border border-gray-200">
           <div className="px-5 py-3 border-b border-gray-200 flex items-center justify-between">
@@ -217,6 +243,15 @@ export default function VideoVuePage() {
                     {v.description && <div className="text-sm text-gray-500 truncate">{v.description}</div>}
                     {v.error && <div className="text-xs text-red-600 mt-1">{v.error}</div>}
                     <div className="text-xs text-gray-400 mt-1">{fmtDur(v.duration)} · {fmtSize(v.size)} · {v.views} view{v.views === 1 ? '' : 's'} · {fmtDate(v.created_at)}</div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <Puzzle size={14} className="text-gray-400 shrink-0" />
+                      <select value={v.extension_id || ''} onChange={e => setVideoExt(v, e.target.value)}
+                        className="text-xs border border-gray-200 rounded px-2 py-1 bg-white text-gray-700 max-w-[260px]">
+                        <option value="">Default (VideoVue install page)</option>
+                        {exts.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+                      </select>
+                      {v.extension_id && !v.extension && <span className="text-xs text-amber-600">extension deleted</span>}
+                    </div>
                     {v.status === 'ready' && (
                       <div className="mt-2 flex items-center gap-2">
                         <Link2 size={14} className="text-gray-400 shrink-0" />
@@ -271,6 +306,86 @@ export default function VideoVuePage() {
             <div className="px-5 py-3 border-t border-gray-200 text-right"><button onClick={() => setViewsFor(null)} className="text-sm px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50">Close</button></div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+// Manage the catalogue of browser extensions a video can require to play.
+function ExtManager({ exts, onChange }: { exts: ExtDef[]; onChange: () => void }) {
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editUrl, setEditUrl] = useState('');
+
+  const add = async () => {
+    if (!name.trim() || !url.trim()) { toast.error('Name and link are required'); return; }
+    setSaving(true);
+    try { await api.post('/videos/ext', { name: name.trim(), url: url.trim() }); setName(''); setUrl(''); onChange(); toast.success('Extension added'); }
+    catch (e: any) { toast.error(e.response?.data?.error || 'Failed'); }
+    finally { setSaving(false); }
+  };
+  const saveEdit = async () => {
+    if (!editId) return;
+    try { await api.put(`/videos/ext/${editId}`, { name: editName.trim(), url: editUrl.trim() }); setEditId(null); onChange(); toast.success('Saved'); }
+    catch (e: any) { toast.error(e.response?.data?.error || 'Failed'); }
+  };
+  const del = async (x: ExtDef) => {
+    if (!confirm(`Delete "${x.name}"? Videos using it will fall back to the default install page.`)) return;
+    try { await api.delete(`/videos/ext/${x.id}`); onChange(); toast.success('Deleted'); } catch { toast.error('Failed'); }
+  };
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-200">
+      <div className="px-5 py-3 border-b border-gray-200">
+        <h2 className="font-semibold text-gray-900 flex items-center gap-2"><Puzzle size={16} /> Player extensions</h2>
+        <p className="text-xs text-gray-500 mt-0.5">The browser extensions a video can require. On the watch page the name is shown and the “Add to Chrome” button points to this link.</p>
+      </div>
+
+      {/* Add form */}
+      <div className="px-5 py-3 border-b border-gray-100 flex flex-col sm:flex-row gap-2">
+        <input value={name} onChange={e => setName(e.target.value)} placeholder="Extension name"
+          className="sm:w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+        <input value={url} onChange={e => setUrl(e.target.value)} placeholder="https://chrome.google.com/webstore/…"
+          onKeyDown={e => e.key === 'Enter' && add()}
+          className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+        <button onClick={add} disabled={saving}
+          className="flex items-center justify-center gap-1.5 bg-monday-blue hover:bg-blue-600 disabled:opacity-50 text-white rounded-lg px-4 py-2 text-sm font-medium">
+          <Plus size={15} /> Add
+        </button>
+      </div>
+
+      {/* List */}
+      {exts.length === 0 ? (
+        <div className="p-6 text-center text-gray-400 text-sm">No extensions yet. Add one above.</div>
+      ) : (
+        <ul className="divide-y divide-gray-100">
+          {exts.map(x => (
+            <li key={x.id} className="px-5 py-3">
+              {editId === x.id ? (
+                <div className="flex flex-col sm:flex-row gap-2 items-stretch">
+                  <input value={editName} onChange={e => setEditName(e.target.value)} className="sm:w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+                  <input value={editUrl} onChange={e => setEditUrl(e.target.value)} onKeyDown={e => e.key === 'Enter' && saveEdit()} className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+                  <button onClick={saveEdit} className="flex items-center gap-1 bg-monday-blue text-white rounded-lg px-3 py-2 text-sm"><Check size={14} /> Save</button>
+                  <button onClick={() => setEditId(null)} className="flex items-center gap-1 text-gray-500 hover:bg-gray-100 rounded-lg px-3 py-2 text-sm"><X size={14} /></button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium text-sm text-gray-900 truncate">{x.name}</div>
+                    <a href={x.url} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1 max-w-full">
+                      <ExternalLink size={11} className="shrink-0" /> <span className="truncate">{x.url}</span>
+                    </a>
+                  </div>
+                  <button onClick={() => { setEditId(x.id); setEditName(x.name); setEditUrl(x.url); }} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded"><Pencil size={14} /></button>
+                  <button onClick={() => del(x)} className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded"><Trash2 size={14} /></button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

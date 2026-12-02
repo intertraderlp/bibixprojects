@@ -87,9 +87,35 @@ db.exec(`CREATE TABLE IF NOT EXISTS video_plays (
   user_agent TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 )`);
+// Which browser extension each video needs to play. Admins define a catalogue
+// of {name, url}; the watch page shows the name and points its "Add to Chrome"
+// button at the url. A video with no extension assigned falls back to the
+// generic VideoVue install page.
+db.exec(`CREATE TABLE IF NOT EXISTS videovue_extensions (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  created_by TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)`);
+try { db.exec('ALTER TABLE videos ADD COLUMN extension_id TEXT'); } catch {}
+
 // Older rows without a share link get one.
 for (const row of db.prepare('SELECT id FROM videos WHERE share_token IS NULL').all()) {
   db.prepare('UPDATE videos SET share_token = ? WHERE id = ?').run(newShareToken(), row.id);
+}
+
+// Look up a video's required extension (null when none assigned or it was deleted).
+function extensionFor(v) {
+  if (!v || !v.extension_id) return null;
+  const e = db.prepare('SELECT id, name, url FROM videovue_extensions WHERE id = ?').get(v.extension_id);
+  return e || null;
+}
+// Validate an incoming extension_id: must exist, else null.
+function validExtensionId(raw) {
+  const id = (raw == null ? '' : String(raw)).trim();
+  if (!id) return null;
+  return db.prepare('SELECT id FROM videovue_extensions WHERE id = ?').get(id) ? id : null;
 }
 
 function newShareToken() { return crypto.randomBytes(18).toString('base64url'); }
@@ -224,7 +250,8 @@ function requirePlayToken(req, res, next) {
 
 function adminRow(req, v) {
   const views = db.prepare('SELECT COUNT(*) AS n FROM video_plays WHERE video_id = ?').get(v.id).n;
-  return { id: v.id, title: v.title, description: v.description, duration: v.duration, size: v.size, status: v.status, error: v.error, created_at: v.created_at, original_name: v.original_name, enabled: !!v.enabled, share_url: shareUrl(req, v), views };
+  const extension = extensionFor(v);
+  return { id: v.id, title: v.title, description: v.description, duration: v.duration, size: v.size, status: v.status, error: v.error, created_at: v.created_at, original_name: v.original_name, enabled: !!v.enabled, share_url: shareUrl(req, v), views, extension_id: v.extension_id || null, extension };
 }
 
 // ── Routes: public, used by the /watch page (no login) ─────────────────────────
@@ -236,7 +263,8 @@ function findByShare(share) {
 router.get('/watch/:share', (req, res) => {
   const v = findByShare(req.params.share);
   if (!v || !v.enabled) return res.status(404).json({ error: 'This video link is not valid' });
-  res.json({ title: v.title, description: v.description, duration: v.duration, status: v.status });
+  const e = extensionFor(v);
+  res.json({ title: v.title, description: v.description, duration: v.duration, status: v.status, extension: e ? { name: e.name, url: e.url } : null });
 });
 
 router.get('/watch/:share/thumb.jpg', (req, res) => {
@@ -274,12 +302,49 @@ router.post('/', authenticate, requireVideoVue, (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No video file uploaded (field "file")' });
     const id = uuidv4();
     const title = (req.body.title || '').trim() || path.basename(req.file.originalname, path.extname(req.file.originalname));
-    db.prepare('INSERT INTO videos (id, title, description, original_name, size, status, uploaded_by, share_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, title, (req.body.description || '').trim() || null, req.file.originalname, req.file.size, 'processing', req.user.id, newShareToken());
+    const extensionId = validExtensionId(req.body.extension_id);
+    db.prepare('INSERT INTO videos (id, title, description, original_name, size, status, uploaded_by, share_token, extension_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, title, (req.body.description || '').trim() || null, req.file.originalname, req.file.size, 'processing', req.user.id, newShareToken(), extensionId);
     fs.mkdirSync(videoDir(id), { recursive: true });
     setImmediate(() => { try { transcode(id, req.file.path); } catch (e) { db.prepare("UPDATE videos SET status='error', error=? WHERE id=?").run(e.message, id); } });
     res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(id)));
   });
+});
+
+// ── Routes: extension catalogue (admin) — browser extensions a video can require ──
+// Declared before '/:id' so '/ext' isn't captured as a video id.
+router.get('/ext', authenticate, requireVideoVue, (req, res) => {
+  const rows = db.prepare('SELECT id, name, url, created_at FROM videovue_extensions ORDER BY name COLLATE NOCASE ASC').all();
+  res.json({ extensions: rows });
+});
+function cleanExtInput(body) {
+  const name = (body && body.name != null ? String(body.name) : '').trim();
+  let url = (body && body.url != null ? String(body.url) : '').trim();
+  if (!name) return { error: 'Name is required' };
+  if (!url) return { error: 'Link is required' };
+  if (name.length > 120 || url.length > 2048) return { error: 'Name or link is too long' };
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  return { name, url };
+}
+router.post('/ext', authenticate, requireVideoVue, (req, res) => {
+  const c = cleanExtInput(req.body);
+  if (c.error) return res.status(400).json({ error: c.error });
+  const id = uuidv4();
+  db.prepare('INSERT INTO videovue_extensions (id, name, url, created_by) VALUES (?, ?, ?, ?)').run(id, c.name, c.url, req.user.id);
+  res.json(db.prepare('SELECT id, name, url, created_at FROM videovue_extensions WHERE id = ?').get(id));
+});
+router.put('/ext/:id', authenticate, requireVideoVue, (req, res) => {
+  if (!db.prepare('SELECT id FROM videovue_extensions WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
+  const c = cleanExtInput(req.body);
+  if (c.error) return res.status(400).json({ error: c.error });
+  db.prepare('UPDATE videovue_extensions SET name = ?, url = ? WHERE id = ?').run(c.name, c.url, req.params.id);
+  res.json(db.prepare('SELECT id, name, url, created_at FROM videovue_extensions WHERE id = ?').get(req.params.id));
+});
+router.delete('/ext/:id', authenticate, requireVideoVue, (req, res) => {
+  if (!db.prepare('SELECT id FROM videovue_extensions WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE videos SET extension_id = NULL WHERE extension_id = ?').run(req.params.id);
+  db.prepare('DELETE FROM videovue_extensions WHERE id = ?').run(req.params.id);
+  res.json({ success: true });
 });
 
 router.get('/:id', authenticate, requireVideoVue, (req, res) => {
@@ -302,7 +367,9 @@ router.put('/:id', authenticate, requireVideoVue, (req, res) => {
   const title = (req.body.title ?? v.title).toString().trim() || v.title;
   const description = req.body.description === undefined ? v.description : (String(req.body.description).trim() || null);
   const enabled = req.body.enabled === undefined ? v.enabled : (req.body.enabled ? 1 : 0);
-  db.prepare('UPDATE videos SET title = ?, description = ?, enabled = ? WHERE id = ?').run(title, description, enabled, v.id);
+  // extension_id: omitted → unchanged; '' or unknown → cleared (fallback install page).
+  const extension_id = req.body.extension_id === undefined ? (v.extension_id || null) : validExtensionId(req.body.extension_id);
+  db.prepare('UPDATE videos SET title = ?, description = ?, enabled = ?, extension_id = ? WHERE id = ?').run(title, description, enabled, extension_id, v.id);
   res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(v.id)));
 });
 
