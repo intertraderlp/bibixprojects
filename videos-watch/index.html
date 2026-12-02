@@ -14,25 +14,30 @@
   .logo { width:32px; height:32px; border-radius:8px; background:var(--red); color:#fff; display:grid; place-items:center; font-weight:700; }
   .title { font-weight:600; }
   main { max-width:1000px; margin:20px auto; padding:0 16px; }
+  /* Chrome-Web-Store-style header row: title/description on the left, button on the right. */
+  .topbar { display:flex; align-items:flex-start; justify-content:space-between; gap:16px 20px; margin:0 0 16px; flex-wrap:wrap; }
+  .topbar .meta { min-width:0; flex:1 1 320px; }
+  .topbar .btn-add { flex:0 0 auto; margin-top:4px; }
   /* The stage starts 16:9 and is re-shaped to the video's own dimensions once metadata loads (portrait, square, cinema). */
   .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:16/9; display:grid; place-items:center; margin:0 auto; max-height:82vh; width:100%; }
   video { width:100%; height:100%; display:block; background:#000; object-fit:contain; }
   /* Scrim is light enough to keep the video preview visible behind the message. */
   .overlay { position:absolute; inset:0; display:grid; place-items:center; background:linear-gradient(to bottom, rgba(15,17,23,.45), rgba(15,17,23,.78)); padding:24px; text-align:center; }
   .box { max-width:460px; }
-  /* Frosted panel so the message stays readable on top of the thumbnail. */
-  .box.panel { background:rgba(10,12,18,.70); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); border:1px solid rgba(255,255,255,.09); border-radius:16px; padding:28px 26px; box-shadow:0 10px 40px rgba(0,0,0,.4); }
+  /* Frosted panel — kept quite transparent so the video preview shows through; blur keeps text readable. */
+  .box.panel { background:rgba(10,12,18,.38); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border:1px solid rgba(255,255,255,.10); border-radius:16px; padding:26px 26px; box-shadow:0 10px 40px rgba(0,0,0,.35); }
   .box h2 { margin:0 0 8px; font-size:20px; }
-  .box p { color:var(--muted); margin:0 0 18px; line-height:1.5; }
-  .box .ext-name { color:var(--text); font-weight:700; }
+  .box p { color:#c9cede; margin:0; line-height:1.5; }
+  /* Keep the extension name on one line. */
+  .box .ext-name { color:#fff; font-weight:700; white-space:nowrap; }
   /* Blue "Add to Chrome" pill. */
   .btn-add { display:inline-flex; align-items:center; gap:9px; padding:12px 24px; border-radius:9999px; background:#1a73e8; color:#fff; text-decoration:none; font-weight:600; font-size:15px; box-shadow:0 2px 12px rgba(26,115,232,.45); transition:background .15s; }
   .btn-add:hover { background:#1b66c9; }
   .btn-add svg { width:18px; height:18px; }
   .spinner { width:28px; height:28px; border:3px solid var(--line); border-top-color:var(--red); border-radius:50%; animation:spin 1s linear infinite; margin:0 auto 14px; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  h1 { font-size:20px; margin:16px 0 6px; text-align:center; }
-  .muted { color:var(--muted); font-size:14px; line-height:1.5; text-align:center; }
+  h1 { font-size:22px; font-weight:700; margin:0 0 4px; text-align:left; line-height:1.25; }
+  .muted { color:var(--muted); font-size:14px; line-height:1.5; text-align:left; }
   .error { color:#ff6b81; font-size:14px; margin-top:10px; }
   .hidden { display:none !important; }
   .thumb { position:absolute; inset:0; background:center/cover no-repeat; opacity:.6; }
@@ -41,6 +46,17 @@
 <body>
 <header><span class="logo">▶</span><div class="title">VideoVue</div></header>
 <main>
+  <!-- Chrome-Web-Store-style header: title + description left, action button right. -->
+  <div class="topbar">
+    <div class="meta">
+      <h1 id="vTitle">&nbsp;</h1>
+      <div id="vDesc" class="muted"></div>
+    </div>
+    <a class="btn-add hidden" id="installLink" href="#" target="_blank" rel="noopener">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.66 5h8.66a5 5 0 0 1 4.52 2.87L20.5 5.4A10 10 0 0 0 12 2Zm9.33 5-5.3 9.18A5 5 0 0 1 12 17l-3.2 5.55A10 10 0 0 0 22 12a10 10 0 0 0-.67-5ZM7 12a5 5 0 0 0 7.2 4.5l-.03.05A5 5 0 0 1 7 12Zm-4.33-5A10 10 0 0 0 10.8 21.9L7 12a5 5 0 0 1 .34-6H2.67Z"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg>
+      Add to Chrome
+    </a>
+  </div>
   <div class="stage">
     <div id="thumb" class="thumb"></div>
     <video id="video" controls controlsList="nodownload" disablePictureInPicture playsinline class="hidden"></video>
@@ -49,16 +65,10 @@
       <div class="box panel hidden" id="install">
         <h2 id="installTitle">This video requires an extension to play</h2>
         <p id="installSub">Add it to your browser, then open this link again — the video plays right here, no account needed.</p>
-        <a class="btn-add" id="installLink" href="#" target="_blank" rel="noopener">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.66 5h8.66a5 5 0 0 1 4.52 2.87L20.5 5.4A10 10 0 0 0 12 2Zm9.33 5-5.3 9.18A5 5 0 0 1 12 17l-3.2 5.55A10 10 0 0 0 22 12a10 10 0 0 0-.67-5ZM7 12a5 5 0 0 0 7.2 4.5l-.03.05A5 5 0 0 1 7 12Zm-4.33-5A10 10 0 0 0 10.8 21.9L7 12a5 5 0 0 1 .34-6H2.67Z"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg>
-          Add to Chrome
-        </a>
       </div>
       <div class="box panel hidden" id="fail"><h2 id="failTitle">Can’t play this video</h2><p id="failMsg"></p></div>
     </div>
   </div>
-  <h1 id="vTitle"></h1>
-  <div id="vDesc" class="muted"></div>
   <div id="err" class="error"></div>
 </main>
 <script src="/watch-assets/hls.min.js"></script>
@@ -79,7 +89,7 @@
   }
   applyExt();
 
-  function showBox(id) { for (const b of ['checking', 'install', 'fail']) $(b).classList.toggle('hidden', b !== id); $('overlay').classList.remove('hidden'); }
+  function showBox(id) { for (const b of ['checking', 'install', 'fail']) $(b).classList.toggle('hidden', b !== id); $('overlay').classList.remove('hidden'); $('installLink').classList.toggle('hidden', id !== 'install'); }
   function fail(title, msg) { $('failTitle').textContent = title; $('failMsg').textContent = msg || ''; showBox('fail'); }
 
   // ── Metadata (public) ───────────────────────────────────────────────────────
@@ -146,7 +156,7 @@
       }
     });
     video.addEventListener('loadedmetadata', fitStage);
-    hls.on(Hls.Events.MANIFEST_PARSED, () => { $('overlay').classList.add('hidden'); $('thumb').classList.add('hidden'); video.classList.remove('hidden'); video.play().catch(() => {}); });
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { $('overlay').classList.add('hidden'); $('thumb').classList.add('hidden'); $('installLink').classList.add('hidden'); video.classList.remove('hidden'); video.play().catch(() => {}); });
     hls.loadSource(info.playlist);
     hls.attachMedia(video);
     clearInterval(refreshTimer);
