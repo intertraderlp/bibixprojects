@@ -6,6 +6,7 @@ const os      = require('os');
 const fetch   = require('node-fetch');
 const db      = require('../db/database');
 const { emit: sseEmit } = require('../sse');
+const features = require('./telegramFeatures');
 
 // ── AI provider setup — supports OpenAI and Grok (xAI) ───────────────────────
 // Grok is OpenAI-API-compatible; just uses a different base URL + models.
@@ -199,6 +200,16 @@ function notifyBoardUpdated(userId, boardId) {
   try { sseEmit(userId, 'board_updated', { boardId }); } catch {}
 }
 
+// Mirror of the REST routes' board access check (board_members OR workspace_members)
+function canAccessBoard(boardId, userId) {
+  if (db.prepare('SELECT 1 FROM board_members WHERE board_id = ? AND user_id = ?').get(boardId, userId)) return true;
+  return !!db.prepare(`
+    SELECT b.id FROM boards b
+    JOIN workspace_members wm ON b.workspace_id = wm.workspace_id
+    WHERE b.id = ? AND wm.user_id = ?
+  `).get(boardId, userId);
+}
+
 // ── Time parser for /remind ──────────────────────────────────────────────────
 function parseReminderTime(parts) {
   // parts[0] is the time token, possibly parts[1] too (for "tomorrow HH:MM")
@@ -280,6 +291,8 @@ const menuKeyboard = () => ({ inline_keyboard: [
   [{ text: '📋 Create Task',    callback_data: 'menu:task'      }, { text: '🔄 Change Board',   callback_data: 'menu:boards'    }],
   [{ text: '🏢 Workspace',      callback_data: 'menu:workspace' }, { text: '🌍 Timezone',       callback_data: 'menu:timezone'  }],
   [{ text: '🔔 My Reminders',   callback_data: 'menu:reminders' }, { text: '❓ Help',            callback_data: 'menu:help'      }],
+  [{ text: '📸 Instagram',      callback_data: 'menu:ig'        }, { text: '🧾 Invoices',        callback_data: 'menu:invoices' }],
+  [{ text: '✏️ My Tasks',       callback_data: 'menu:tasks'     }],
   ...(aiEnabled() ? [[{ text: '🤖 AI Tools',   callback_data: 'menu:ai'        }]] : []),
 ]});
 
@@ -467,7 +480,7 @@ const checkboxKeyboard = (colId) => ({ inline_keyboard: [
 ]});
 
 function sendColumnMenu(bot, chatId, session, msgId = null) {
-  const text = `📝 *Task created!*\n\n*${session.pendingTask}*\n📋 ${session.boardName} › ${session.groupName}\n\nWant to fill in any column? Tap one or press *Done*.`;
+  const text = `📝 *${session.pendingTask}*\n📋 ${session.boardName}${session.groupName ? ' › ' + session.groupName : ''}\n\nTap a column to set its value, or press *Done*.`;
   const opts = { parse_mode: 'Markdown', reply_markup: columnListKeyboard(session.columns, session.filled) };
   if (msgId) return bot.editMessageText(text, { chat_id: chatId, message_id: msgId, ...opts });
   return bot.sendMessage(chatId, text, opts);
@@ -497,6 +510,16 @@ if (!token) {
   } else {
     console.log('[Telegram] Bot started (polling mode — local dev)');
   }
+
+  // Shared context handed to the feature modules (Instagram batches, Invoices,
+  // Task browse/edit) so they reuse this file's helpers instead of duplicating.
+  const featureCtx = {
+    db, uuidv4,
+    getSession, clearSession,
+    getWorkspacesForUser, getBoardsForWorkspace, getGroupsForBoard, getColumnsForBoard,
+    setColumnValue, notifyBoardUpdated, getUserTimezone, sendColumnMenu, canAccessBoard,
+  };
+  features.initCommands(bot, featureCtx);
 
   // ── /start ────────────────────────────────────────────────────────────────
   bot.onText(/\/start(?:\s+(.+))?/, (msg, match) => {
@@ -577,6 +600,15 @@ if (!token) {
         '/ocr — extract text from a photo (GPT-4 Vision)',
         '',
       ] : []),
+      '📸 *Instagram*',
+      '/ig — create & manage action batches',
+      '',
+      '🧾 *Invoices*',
+      '/invoices — list, create, copy, edit invoices',
+      '',
+      '✏️ *Tasks*',
+      '/tasks — browse & edit tasks on your boards',
+      '',
       '/cancel — cancel current action',
     ].join('\n'), { parse_mode: 'Markdown' });
   });
@@ -1212,6 +1244,10 @@ if (!token) {
       return;
     }
 
+    // Feature modules (Instagram batches, Invoices, Task edit) consume their
+    // own free-text wizard steps. If one handled it, we're done.
+    if (features.handleMessage(bot, msg, featureCtx, session, link)) return;
+
     // Unrecognised text — give a hint instead of auto-creating a task
     bot.sendMessage(chatId,
       '💡 Not sure what to do with that.\n\n' +
@@ -1614,6 +1650,10 @@ if (!token) {
       );
       return;
     }
+
+    // Feature modules (Instagram batches, Invoices, Task browse/edit) own the
+    // rest of the callback namespaces (ig*, inv*, t*, menu:ig/invoices/tasks).
+    if (features.handleCallback(bot, query, featureCtx, session, link)) return;
   });
 
   // ── Reminder + habit scheduler (runs every 60 seconds) ───────────────────
