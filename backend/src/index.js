@@ -184,11 +184,67 @@ const CHATS_DIR = path.join(__dirname, '../../chats');
 app.use('/chats', express.static(CHATS_DIR, { redirect: false, setHeaders: (res, p) => { if (/\/(index\.html|sw\.js|app\.js|manifest\.json)$/.test(p)) res.setHeader('Cache-Control', 'no-cache'); } }));
 
 // ── VideoVue: public watch page for protected videos (plays only with the extension) ──
+const fs = require('fs');
 const VIDEOS_WATCH_DIR = path.join(__dirname, '../../videos-watch');
+const VIDEOS_DATA_DIR = path.join(__dirname, '../data/videos');
 app.use('/watch-assets', express.static(VIDEOS_WATCH_DIR, { maxAge: '1d' }));
+
+// Cache the watch-page template once; per request we inject Open Graph / Twitter
+// tags so the share link unfurls into a thumbnail preview card in chat apps
+// (Telegram, WhatsApp, Messenger, iMessage, Slack, Discord, X, and — when it
+// shows link previews at all — Instagram). Social crawlers don't run JS, so the
+// tags must be in the server-rendered HTML. Tapping the card still opens the
+// protected watch page, which only plays with the extension installed.
+let WATCH_HTML = '';
+try { WATCH_HTML = fs.readFileSync(path.join(VIDEOS_WATCH_DIR, 'index.html'), 'utf8'); } catch { /* read lazily per request below */ }
+function ogEscape(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 app.get('/watch/:share', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
-  res.sendFile(path.join(VIDEOS_WATCH_DIR, 'index.html'));
+  let html = WATCH_HTML;
+  if (!html) {
+    try { html = WATCH_HTML = fs.readFileSync(path.join(VIDEOS_WATCH_DIR, 'index.html'), 'utf8'); }
+    catch { return res.sendFile(path.join(VIDEOS_WATCH_DIR, 'index.html')); }
+  }
+  try {
+    const share = req.params.share;
+    if (/^[A-Za-z0-9_-]{10,64}$/.test(share)) {
+      const v = db.prepare('SELECT id, title, description, share_token, enabled FROM videos WHERE share_token = ?').get(share);
+      if (v && v.enabled) {
+        const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').toString().split(',')[0];
+        const base = `${proto}://${req.get('host')}`;
+        const pageUrl = `${base}/watch/${v.share_token}`;
+        const title = v.title || 'Video';
+        const desc = v.description || 'Tap to watch this video.';
+        const tags = [
+          `<meta property="og:type" content="video.other" />`,
+          `<meta property="og:site_name" content="VideoVue" />`,
+          `<meta property="og:title" content="${ogEscape(title)}" />`,
+          `<meta property="og:description" content="${ogEscape(desc)}" />`,
+          `<meta property="og:url" content="${ogEscape(pageUrl)}" />`,
+          `<meta name="twitter:card" content="summary_large_image" />`,
+          `<meta name="twitter:title" content="${ogEscape(title)}" />`,
+          `<meta name="twitter:description" content="${ogEscape(desc)}" />`,
+        ];
+        // Only advertise a preview image once the thumbnail has been generated.
+        if (fs.existsSync(path.join(VIDEOS_DATA_DIR, v.id, 'thumb.jpg'))) {
+          const imgUrl = `${base}/api/videos/watch/${v.share_token}/thumb.jpg`;
+          tags.push(
+            `<meta property="og:image" content="${ogEscape(imgUrl)}" />`,
+            `<meta property="og:image:secure_url" content="${ogEscape(imgUrl)}" />`,
+            `<meta property="og:image:alt" content="${ogEscape(title)}" />`,
+            `<meta name="twitter:image" content="${ogEscape(imgUrl)}" />`,
+          );
+        }
+        html = html.replace('</head>', tags.join('\n') + '\n</head>');
+      }
+    }
+  } catch { /* fall back to the untouched template */ }
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(html);
 });
 
 // ── Serve built React frontend in production ──────────────────────────────────
