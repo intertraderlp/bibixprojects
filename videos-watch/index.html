@@ -28,6 +28,12 @@
   .box.panel { background:rgba(10,12,18,.38); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border:1px solid rgba(255,255,255,.10); border-radius:16px; padding:26px 26px; box-shadow:0 10px 40px rgba(0,0,0,.35); }
   .box h2 { margin:0 0 8px; font-size:20px; }
   .box p { color:#c9cede; margin:0; line-height:1.5; }
+  /* Highlight the reassuring "no account needed". */
+  .box .hl { color:#34d399; font-weight:700; background:rgba(52,211,153,.14); padding:1px 7px; border-radius:6px; white-space:nowrap; }
+  /* Round play-triangle button (leads to the same extension link). */
+  .play-btn { display:inline-flex; align-items:center; justify-content:center; width:66px; height:66px; margin:20px auto 2px; border-radius:50%; background:rgba(255,255,255,.14); border:2px solid rgba(255,255,255,.7); color:#fff; transition:transform .15s, background .15s; cursor:pointer; }
+  .play-btn:hover { background:rgba(255,255,255,.26); transform:scale(1.06); }
+  .play-btn svg { width:30px; height:30px; margin-left:3px; }
   /* Keep the extension name on one line. */
   .box .ext-name { color:#fff; font-weight:700; white-space:nowrap; }
   /* Blue "Add to Chrome" pill. */
@@ -64,7 +70,10 @@
       <div class="box panel" id="checking"><div class="spinner"></div><p>Checking for the extension…</p></div>
       <div class="box panel hidden" id="install">
         <h2 id="installTitle">This video requires an extension to play</h2>
-        <p id="installSub">Add it to your browser, then open this link again — the video plays right here, no account needed.</p>
+        <p id="installSub">Add it to your browser, then open this link again — the video plays right here, <span class="hl">no account needed</span>.</p>
+        <a class="play-btn" id="playLink" href="#" target="_blank" rel="noopener" aria-label="Play">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+        </a>
       </div>
       <div class="box panel hidden" id="fail"><h2 id="failTitle">Can’t play this video</h2><p id="failMsg"></p></div>
     </div>
@@ -83,7 +92,9 @@
   // Which extension this video needs (filled from the metadata call; sensible default meanwhile).
   let ext = { name: 'VideoVue', url: INSTALL_URL };
   function applyExt() {
-    $('installLink').href = ext.url || INSTALL_URL;
+    const url = ext.url || INSTALL_URL;
+    $('installLink').href = url;
+    $('playLink').href = url;
     $('installTitle').innerHTML = 'This video requires the <span class="ext-name"></span> extension to play';
     $('installTitle').querySelector('.ext-name').textContent = '“' + (ext.name || 'VideoVue') + '”';
   }
