@@ -214,8 +214,9 @@ app.get('/watch/:share', (req, res) => {
     if (/^[A-Za-z0-9_-]{10,64}$/.test(share)) {
       const v = db.prepare('SELECT id, title, description, share_token, enabled FROM videos WHERE share_token = ?').get(share);
       if (v && v.enabled) {
+        const envBase = (process.env.VIDEOVUE_PUBLIC_URL || '').trim().replace(/\/+$/, '');
         const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').toString().split(',')[0];
-        const base = `${proto}://${req.get('host')}`;
+        const base = envBase || `${proto}://${req.get('host')}`;
         const pageUrl = `${base}/watch/${v.share_token}`;
         const title = v.title || 'Video';
         const desc = v.description || 'Tap to watch this video.';

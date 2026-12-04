@@ -120,10 +120,16 @@ function validExtensionId(raw) {
 
 function newShareToken() { return crypto.randomBytes(18).toString('base64url'); }
 // Links are built from the host the admin is using (behind LiteSpeed the host header is preserved).
-function shareUrl(req, v) {
+// Base URL for VideoVue links. Set VIDEOVUE_PUBLIC_URL (e.g. https://videovue.net)
+// to hand out share links on a dedicated domain — that domain must point to THIS
+// same backend. Unset → fall back to whatever host the admin is on.
+function publicBase(req) {
+  const env = (process.env.VIDEOVUE_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (env) return env;
   const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').toString().split(',')[0];
-  return `${proto}://${req.get('host')}/watch/${v.share_token}`;
+  return `${proto}://${req.get('host')}`;
 }
+function shareUrl(req, v) { return `${publicBase(req)}/watch/${v.share_token}`; }
 
 // ── ffmpeg resolution ──────────────────────────────────────────────────────────
 function resolveFfmpeg() {
