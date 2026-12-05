@@ -10,8 +10,9 @@ browser ──► https://videovue.net/watch/<token>  ──►  videovue-proxy 
          (address bar stays videovue.net)          (no DB, no state)        (the one real Bibix app)
 ```
 
-It only forwards these paths; everything else on `videovue.net` is sent on to
-Bibix:
+It only forwards these paths; any other path (including a bare visit to
+`videovue.net`) gets a small self-contained VideoVue landing page and never
+exposes Bibix:
 
 - `/watch/*` — the watch page (Bibix injects the per-video Open Graph preview)
 - `/watch-assets/*` — `hls.min.js`, `install.html`

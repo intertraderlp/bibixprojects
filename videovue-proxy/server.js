@@ -33,9 +33,22 @@ const PORT = process.env.PORT || 3002;
 const BIBIX_BASE = `https://${TARGET_HOST}`;
 
 // Only these path prefixes are served from videovue.net. Anything else (e.g. a
-// bare visit to videovue.net, or the Bibix login/admin) is sent to Bibix, so
-// videovue.net stays focused on the video section only.
+// bare visit to videovue.net) gets a small self-contained landing page, so the
+// domain stays focused on the video section and NEVER exposes Bibix/login.
 const ALLOW = [/^\/watch(\/|$)/, /^\/watch-assets\//, /^\/api\/videos\//];
+
+// Minimal landing for non-video paths. No link to Bibix — videovue.net only
+// ever serves the specific /watch link someone was sent.
+const LANDING = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>VideoVue</title>
+<style>html,body{height:100%;margin:0}body{display:grid;place-items:center;
+background:#0f1117;color:#e8eaf0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.c{text-align:center;padding:24px;max-width:420px}.logo{width:56px;height:56px;border-radius:14px;
+background:#e2445c;color:#fff;display:grid;place-items:center;font-size:26px;margin:0 auto 16px}
+h1{font-size:22px;margin:0 0 8px}p{color:#8b91a3;line-height:1.5;margin:0}</style></head>
+<body><div class="c"><div class="logo">&#9654;</div><h1>VideoVue</h1>
+<p>Open the specific video link you were sent. It plays right here, no account needed.</p></div></body></html>`;
 
 // Hop-by-hop headers must not be forwarded (RFC 7230 §6.1); let Node manage the
 // connection and framing on each side.
@@ -47,8 +60,11 @@ const server = http.createServer((req, res) => {
   const pathOnly = (req.url || '/').split('?')[0];
 
   if (!ALLOW.some((re) => re.test(pathOnly))) {
-    res.writeHead(302, { location: BIBIX_BASE + (req.url || '/') });
-    return res.end();
+    res.writeHead(pathOnly === '/' ? 200 : 404, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    return res.end(LANDING);
   }
 
   const headers = stripHop({ ...req.headers });
