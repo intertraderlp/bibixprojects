@@ -88,6 +88,15 @@
   document.querySelector('meta[name="bibix-video"]').content = share;
   const INSTALL_URL = (window.VIDEOVUE_INSTALL_URL || '/watch-assets/install.html');
 
+  // Phones/tablets can't install a desktop extension — they play without one.
+  const IS_MOBILE = (() => {
+    const ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPod|iPad|Windows Phone|IEMobile|BlackBerry|Opera Mini/i.test(ua)) return true;
+    if (/\bMobile\b/i.test(ua)) return true;
+    if (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) return true; // iPadOS reports a desktop UA
+    return false;
+  })();
+
   let hls = null, playToken = null, refreshTimer = null, gotExtension = false, pendingAsk = null;
   // Which extension this video needs (filled from the metadata call; sensible default meanwhile).
   let ext = { name: 'VideoVue', url: INSTALL_URL };
@@ -138,14 +147,32 @@
     else p.reject(Object.assign(new Error(e.data.error || 'Error'), { code: e.data.code }));
   });
 
+  // Unified token source: mobile fetches directly (no extension needed); desktop
+  // asks the extension via postMessage.
+  async function requestToken(refresh) {
+    if (IS_MOBILE) {
+      const r = await fetch(`/api/videos/watch/${share}/play-token`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh: !!refresh }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error(d.error || ('HTTP ' + r.status)), { code: d.code });
+      return d;
+    }
+    return askExtension(refresh);
+  }
+  function revealVideo() {
+    $('overlay').classList.add('hidden'); $('thumb').classList.add('hidden'); $('installLink').classList.add('hidden');
+    $('video').classList.remove('hidden');
+  }
+
   async function start() {
     showBox('checking');
     let info;
-    try { info = await askExtension(false); }
+    try { info = await requestToken(false); }
     catch (e) {
-      if (e.message === 'NO_EXTENSION') return showBox('install');
+      if (!IS_MOBILE && e.message === 'NO_EXTENSION') return showBox('install');
       if (e.code === 'EXTENSION_NOT_ALLOWED') return fail('Extension not allowed', 'This copy of the extension is not allowed by the server. Install the official VideoVue extension.');
-      return fail('Can’t play this video', e.message);
+      return fail('Can’t play this video', e.message || 'Please try again.');
     }
     playToken = info.token;
     play(info);
@@ -153,12 +180,31 @@
 
   function play(info) {
     const video = $('video');
-    if (!window.Hls || !Hls.isSupported()) return fail('Unsupported browser', 'This browser cannot play the stream.');
+    const useHlsJs = window.Hls && Hls.isSupported();
+    const nativeHls = !useHlsJs && video.canPlayType('application/vnd.apple.mpegurl');
+
+    clearInterval(refreshTimer);
+    const refreshMs = Math.max(60, Math.floor((info.expiresIn || 900) * 0.6)) * 1000;
+
+    if (nativeHls) {
+      // iOS Safari and other native-HLS players: the mobile token was also set as
+      // a cookie (scoped to this video's stream), which authorises the manifest,
+      // key and segments. Also pass it on the manifest URL as a first-request
+      // fallback. Keep the cookie fresh so long videos don't stall.
+      video.addEventListener('loadedmetadata', fitStage);
+      video.addEventListener('playing', revealVideo, { once: true });
+      video.src = info.playlist + (info.playlist.includes('?') ? '&' : '?') + 't=' + encodeURIComponent(playToken);
+      video.play().catch(() => {});
+      refreshTimer = setInterval(async () => { try { await requestToken(true); } catch {} }, refreshMs);
+      return;
+    }
+
+    if (!useHlsJs) return fail('Unsupported browser', 'This browser cannot play the stream.');
     if (hls) { try { hls.destroy(); } catch {} }
     hls = new Hls({ xhrSetup: (xhr) => { xhr.setRequestHeader('Authorization', 'Bearer ' + playToken); } });
     hls.on(Hls.Events.ERROR, async (_, data) => {
       if (data.response && data.response.code === 401) {
-        try { const t = await askExtension(true); playToken = t.token; hls.startLoad(); return; } catch (e) { $('err').textContent = e.message; }
+        try { const t = await requestToken(true); playToken = t.token; hls.startLoad(); return; } catch (e) { $('err').textContent = e.message; }
       }
       if (data.fatal) {
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) { $('err').textContent = 'Network error, retrying…'; hls.startLoad(); }
@@ -167,11 +213,10 @@
       }
     });
     video.addEventListener('loadedmetadata', fitStage);
-    hls.on(Hls.Events.MANIFEST_PARSED, () => { $('overlay').classList.add('hidden'); $('thumb').classList.add('hidden'); $('installLink').classList.add('hidden'); video.classList.remove('hidden'); video.play().catch(() => {}); });
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { revealVideo(); video.play().catch(() => {}); });
     hls.loadSource(info.playlist);
     hls.attachMedia(video);
-    clearInterval(refreshTimer);
-    refreshTimer = setInterval(async () => { try { const t = await askExtension(true); playToken = t.token; } catch {} }, Math.max(60, Math.floor((info.expiresIn || 900) * 0.6)) * 1000);
+    refreshTimer = setInterval(async () => { try { const t = await requestToken(true); playToken = t.token; } catch {} }, refreshMs);
   }
 
   // Shape the stage to the video: same aspect ratio, never taller than 82% of the viewport,

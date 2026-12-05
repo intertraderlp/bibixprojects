@@ -224,25 +224,52 @@ function extensionIdFromOrigin(origin) {
   const m = /^chrome-extension:\/\/([a-z]{32})$/.exec(origin || '');
   return m ? m[1] : null;
 }
-function requireExtensionOrigin(req, res, next) {
+// Phones and tablets can't install a desktop browser extension, so they are
+// allowed to play without one (detected by User-Agent). Desktop browsers still
+// require the extension. NOTE: User-Agent is client-controlled, so this is
+// gating, not DRM — a desktop could present a mobile UA. Accepted trade-off so
+// real mobile viewers can watch. (Caveat: iPadOS reports a desktop UA, so an
+// iPad may be treated as desktop.)
+function isMobileUA(ua) {
+  ua = String(ua || '');
+  // Phones
+  if (/\b(iPhone|iPod|Windows Phone|IEMobile|BlackBerry|BB10|Opera Mini)\b/i.test(ua)) return true;
+  if (/Android.*\bMobile\b/i.test(ua)) return true;
+  // Tablets (also can't run the extension)
+  if (/\b(iPad|Android|Tablet|Kindle|Silk|PlayBook)\b/i.test(ua)) return true;
+  return false;
+}
+
+// Gate for issuing a play token:
+//   • a chrome-extension:// Origin (the desktop extension) — always allowed
+//   • otherwise a phone/tablet User-Agent — allowed without the extension
+//   • otherwise (desktop without the extension) — refused
+function requirePlaybackAllowed(req, res, next) {
   const extId = extensionIdFromOrigin(req.headers.origin);
-  if (!extId) {
-    // Local dev without an extension: allow when explicitly enabled.
-    if (process.env.NODE_ENV !== 'production' && process.env.VIDEO_ALLOW_NO_EXTENSION === '1') { req.extensionId = 'dev'; return next(); }
-    return res.status(403).json({ error: 'Videos can only be played from the Bibix Video Player extension', code: 'EXTENSION_REQUIRED' });
+  if (extId) {
+    if (ALLOWED_EXTENSION_IDS.length && !ALLOWED_EXTENSION_IDS.includes(extId)) {
+      return res.status(403).json({ error: 'This extension is not allowed to play videos', code: 'EXTENSION_NOT_ALLOWED' });
+    }
+    req.extensionId = extId; req.playSource = 'extension'; return next();
   }
-  if (ALLOWED_EXTENSION_IDS.length && !ALLOWED_EXTENSION_IDS.includes(extId)) {
-    return res.status(403).json({ error: 'This extension is not allowed to play videos', code: 'EXTENSION_NOT_ALLOWED' });
-  }
-  req.extensionId = extId;
-  next();
+  if (isMobileUA(req.headers['user-agent'])) { req.extensionId = 'mobile'; req.playSource = 'mobile'; return next(); }
+  // Local dev without an extension: allow when explicitly enabled.
+  if (process.env.NODE_ENV !== 'production' && process.env.VIDEO_ALLOW_NO_EXTENSION === '1') { req.extensionId = 'dev'; req.playSource = 'dev'; return next(); }
+  return res.status(403).json({ error: 'On desktop this video needs the browser extension. On a phone or tablet it plays without one.', code: 'EXTENSION_REQUIRED' });
 }
 function signPlayToken(videoId, extensionId) {
   return jwt.sign({ typ: 'play', vid: videoId, ext: extensionId }, JWT_SECRET, { expiresIn: PLAY_TOKEN_TTL_SEC });
 }
 function requirePlayToken(req, res, next) {
   const header = req.headers.authorization || '';
-  const token = header.replace(/^Bearer\s+/i, '').trim() || String(req.query.t || '');
+  let token = header.replace(/^Bearer\s+/i, '').trim() || String(req.query.t || '');
+  // Native HLS players (iOS Safari) can't set an Authorization header per
+  // segment, so the mobile flow also drops the token in a cookie scoped to this
+  // video's stream; accept it here too.
+  if (!token && req.headers.cookie) {
+    const m = /(?:^|;\s*)vvplay=([^;]+)/.exec(req.headers.cookie);
+    if (m) { try { token = decodeURIComponent(m[1]); } catch { token = m[1]; } }
+  }
   if (!token) return res.status(401).json({ error: 'Play token required' });
   try {
     const p = jwt.verify(token, JWT_SECRET);
@@ -282,8 +309,10 @@ router.get('/watch/:share/thumb.jpg', (req, res) => {
   res.sendFile(p);
 });
 
-// POST /api/videos/watch/:share/play-token — only the extension's background worker can call this.
-router.post('/watch/:share/play-token', requireExtensionOrigin, (req, res) => {
+// POST /api/videos/watch/:share/play-token — issues a short-lived play token.
+//   Desktop: called by the extension's background worker (chrome-extension origin).
+//   Mobile (phones/tablets): called directly by the watch page — no extension.
+router.post('/watch/:share/play-token', requirePlaybackAllowed, (req, res) => {
   const v = findByShare(req.params.share);
   if (!v || !v.enabled) return res.status(404).json({ error: 'This video link is not valid' });
   if (v.status !== 'ready') return res.status(409).json({ error: v.status === 'processing' ? 'Video is still processing' : 'Video failed to process' });
@@ -291,7 +320,13 @@ router.post('/watch/:share/play-token', requireExtensionOrigin, (req, res) => {
     db.prepare('INSERT INTO video_plays (video_id, extension_id, ip, user_agent) VALUES (?, ?, ?, ?)')
       .run(v.id, req.extensionId, (req.headers['x-forwarded-for'] || req.ip || '').toString().split(',')[0].trim(), (req.headers['user-agent'] || '').slice(0, 200));
   }
-  res.json({ token: signPlayToken(v.id, req.extensionId), expiresIn: PLAY_TOKEN_TTL_SEC, playlist: `/api/videos/${v.id}/hls/index.m3u8` });
+  const token = signPlayToken(v.id, req.extensionId);
+  // Mobile/native HLS can't send an Authorization header for every segment, so
+  // also return the token as a cookie scoped to just this video's stream.
+  if (req.playSource === 'mobile') {
+    res.setHeader('Set-Cookie', `vvplay=${token}; Path=/api/videos/${v.id}/hls; Max-Age=${PLAY_TOKEN_TTL_SEC}; HttpOnly; Secure; SameSite=Lax`);
+  }
+  res.json({ token, expiresIn: PLAY_TOKEN_TTL_SEC, playlist: `/api/videos/${v.id}/hls/index.m3u8` });
 });
 
 // ── Routes: admin library (Videos page in Bibix) ───────────────────────────────
