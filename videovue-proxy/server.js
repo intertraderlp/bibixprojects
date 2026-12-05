@@ -1,0 +1,88 @@
+'use strict';
+// ─────────────────────────────────────────────────────────────────────────────
+// videovue.net — standalone reverse proxy for the VideoVue watch pages.
+//
+// Its ONLY job: forward video-watch traffic to the Bibix app and stream the
+// response back, so that opening https://videovue.net/watch/<token> serves the
+// real watch page (and its video stream) while keeping "videovue.net" in the
+// address bar — no redirect.
+//
+// It holds NO database and NO state. It never starts a second copy of the Bibix
+// app, so the Bibix in-memory SQLite database is never opened twice. This runs
+// as its own tiny Node process (e.g. a cPanel "Node.js App" on videovue.net),
+// completely outside Bibix.
+//
+// Everything the watch page needs is same-origin and relative:
+//   GET  /watch/<share>                         → HTML (Bibix injects OG tags)
+//   GET  /watch-assets/*                        → hls.min.js, install.html
+//   GET  /api/videos/watch/<share>              → public metadata
+//   GET  /api/videos/watch/<share>/thumb.jpg    → poster
+//   POST /api/videos/watch/<share>/play-token   → play token (extension only)
+//   GET  /api/videos/<id>/hls/*                 → m3u8, seg_*.ts, key
+// so a plain pass-through carries the whole flow. The extension's
+// chrome-extension:// Origin header is forwarded untouched — that is what Bibix
+// checks before issuing a play token.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const http = require('http');
+const https = require('https');
+
+const TARGET_HOST = process.env.VIDEOVUE_TARGET_HOST || 'bibix.ailabstech.com';
+const TARGET_PORT = Number(process.env.VIDEOVUE_TARGET_PORT || 443);
+const PORT = process.env.PORT || 3002;
+const BIBIX_BASE = `https://${TARGET_HOST}`;
+
+// Only these path prefixes are served from videovue.net. Anything else (e.g. a
+// bare visit to videovue.net, or the Bibix login/admin) is sent to Bibix, so
+// videovue.net stays focused on the video section only.
+const ALLOW = [/^\/watch(\/|$)/, /^\/watch-assets\//, /^\/api\/videos\//];
+
+// Hop-by-hop headers must not be forwarded (RFC 7230 §6.1); let Node manage the
+// connection and framing on each side.
+const HOP = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+             'te', 'trailer', 'transfer-encoding', 'upgrade'];
+const stripHop = (h) => { for (const k of HOP) delete h[k]; return h; };
+
+const server = http.createServer((req, res) => {
+  const pathOnly = (req.url || '/').split('?')[0];
+
+  if (!ALLOW.some((re) => re.test(pathOnly))) {
+    res.writeHead(302, { location: BIBIX_BASE + (req.url || '/') });
+    return res.end();
+  }
+
+  const headers = stripHop({ ...req.headers });
+  headers.host = TARGET_HOST;                       // route to the Bibix vhost
+  headers['x-forwarded-host'] = req.headers.host || 'videovue.net';
+  headers['x-forwarded-proto'] = 'https';
+  // (Origin / Authorization / Range are passed through unchanged.)
+
+  const up = https.request(
+    { host: TARGET_HOST, port: TARGET_PORT, servername: TARGET_HOST,
+      method: req.method, path: req.url, headers },
+    (r) => {
+      const h = stripHop({ ...r.headers });
+      // If Bibix ever answers with a redirect to itself, keep the user on
+      // videovue.net by making the Location relative.
+      if (typeof h.location === 'string') {
+        h.location = h.location.replace(/^https?:\/\/bibix\.ailabstech\.com/i, '');
+      }
+      res.writeHead(r.statusCode || 502, h);
+      r.pipe(res);
+    }
+  );
+
+  up.on('error', (e) => {
+    if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('VideoVue proxy error: ' + e.message);
+  });
+
+  // Fail fast if Bibix is unreachable.
+  up.setTimeout(30000, () => up.destroy(new Error('upstream timeout')));
+
+  req.pipe(up);
+});
+
+server.listen(PORT, () => {
+  console.log(`[videovue-proxy] listening on :${PORT} → ${BIBIX_BASE}`);
+});

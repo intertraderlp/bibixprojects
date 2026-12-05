@@ -1,0 +1,13 @@
+{
+  "name": "videovue-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone reverse proxy so videovue.net serves the Bibix VideoVue watch pages without a second app instance or a database.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
