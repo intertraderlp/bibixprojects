@@ -46,7 +46,7 @@
   .muted { color:var(--muted); font-size:14px; line-height:1.5; text-align:left; }
   .error { color:#ff6b81; font-size:14px; margin-top:10px; }
   .hidden { display:none !important; }
-  .thumb { position:absolute; inset:0; background:center/cover no-repeat; opacity:.6; }
+  .thumb { position:absolute; inset:0; background:center/contain no-repeat; opacity:.6; }
 </style>
 </head>
 <body>
@@ -119,7 +119,13 @@
     document.title = d.title + ' · VideoVue';
     $('vTitle').textContent = d.title;
     $('vDesc').textContent = d.description || '';
-    $('thumb').style.backgroundImage = `url(/api/videos/watch/${share}/thumb.jpg)`;
+    const thumbUrl = `/api/videos/watch/${share}/thumb.jpg`;
+    $('thumb').style.backgroundImage = `url(${thumbUrl})`;
+    // Shape the stage to the video's real proportions as soon as the poster loads,
+    // so the preview box matches the video (portrait/square/cinema) before playback.
+    const probe = new Image();
+    probe.onload = () => { if (!$('video').videoWidth) shapeStage(probe.naturalWidth, probe.naturalHeight); };
+    probe.src = thumbUrl;
     if (d.extension && d.extension.url) { ext = d.extension; applyExt(); }
     if (d.status !== 'ready') fail('Not ready yet', d.status === 'processing' ? 'This video is still being processed. Try again in a few minutes.' : 'This video failed to process.');
   }).catch(() => fail('Cannot reach the server'));
@@ -219,16 +225,28 @@
     refreshTimer = setInterval(async () => { try { const t = await requestToken(true); playToken = t.token; } catch {} }, refreshMs);
   }
 
-  // Shape the stage to the video: same aspect ratio, never taller than 82% of the viewport,
-  // so a portrait video shows in full instead of being cropped to a 16:9 box.
-  function fitStage() {
-    const video = $('video'), stage = document.querySelector('.stage');
-    if (!video.videoWidth || !video.videoHeight) return;
-    const ratio = video.videoWidth / video.videoHeight;
-    stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  // Shape the stage to the given pixel dimensions: same aspect ratio as the source,
+  // fitting inside the available width AND 82% of the viewport height — so a portrait
+  // or square video shows in full instead of being cropped to (or overflowing) a 16:9 box.
+  let lastDims = null;
+  function shapeStage(w, h) {
+    if (!w || !h) return;
+    lastDims = { w, h };
+    const stage = document.querySelector('.stage');
+    const ratio = w / h;
+    stage.style.aspectRatio = `${w} / ${h}`;
+    const parent = stage.parentElement;
+    const cs = getComputedStyle(parent);
+    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const maxW = Math.max(0, parent.clientWidth - padX);   // exclude <main>'s padding → no mobile overflow
     const maxH = window.innerHeight * 0.82;
-    const maxW = stage.parentElement.clientWidth;
     stage.style.width = Math.min(maxW, maxH * ratio) + 'px';
+  }
+  // Prefer the real video dimensions once known; fall back to the poster's.
+  function fitStage() {
+    const video = $('video');
+    if (video.videoWidth && video.videoHeight) shapeStage(video.videoWidth, video.videoHeight);
+    else if (lastDims) shapeStage(lastDims.w, lastDims.h);
   }
   window.addEventListener('resize', fitStage);
 
