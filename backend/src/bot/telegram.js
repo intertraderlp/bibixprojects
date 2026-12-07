@@ -350,7 +350,8 @@ const focusDurKeyboard = () => ({ inline_keyboard: [
 const remindTimeKeyboard = () => ({ inline_keyboard: [
   [{ text: '8:00 AM',  callback_data: 'rtime:08:00' }, { text: '9:00 AM',  callback_data: 'rtime:09:00' }, { text: '10:00 AM', callback_data: 'rtime:10:00' }],
   [{ text: '12:00 PM', callback_data: 'rtime:12:00' }, { text: '2:00 PM',  callback_data: 'rtime:14:00' }, { text: '5:00 PM',  callback_data: 'rtime:17:00' }],
-  [{ text: '6:00 PM',  callback_data: 'rtime:18:00' }, { text: '8:00 PM',  callback_data: 'rtime:20:00' }, { text: '✏️ Custom', callback_data: 'rtime:custom' }],
+  [{ text: '6:00 PM',  callback_data: 'rtime:18:00' }, { text: '8:00 PM',  callback_data: 'rtime:20:00' }, { text: '✏️ Custom time', callback_data: 'rtime:custom' }],
+  [{ text: '📅 Type full date & time', callback_data: 'rwhen:type' }],
   [{ text: '⬅️ Back to Menu', callback_data: 'menu:back' }],
 ]});
 
@@ -436,6 +437,81 @@ function formatDateInTZ(isoString, timezone) {
       weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
     });
   }
+}
+
+// Parse a free-text "when" into a UTC Date, interpreted in the user's timezone.
+// Accepts: "2026-12-25 15:30", "25/12/2026 9:00", "25/12 9am", "tomorrow 9am",
+// "today 17:00", "3pm" (today, or tomorrow if already past), "in 30 min",
+// "in 2 hours", "in 1 day". Returns a Date, or null if it can't be understood.
+function parseReminderWhen(text, timezone) {
+  const t = (text || '').trim().toLowerCase();
+  if (!t) return null;
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const tp = getPartsInTZ(now, timezone);
+  const todayStr = `${tp.year}-${pad(tp.month)}-${pad(tp.day)}`;
+  const dayStr = (offsetDays) => {
+    const d = new Date(Date.UTC(tp.year, tp.month - 1, tp.day) + offsetDays * 86400000);
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  };
+
+  // Relative: "in N minutes / hours / days"
+  let m = t.match(/^in\s+(\d+)\s*(min|mins|minute|minutes|m|h|hr|hrs|hour|hours|d|day|days)\b/);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    const u = m[2];
+    const ms = /^m/.test(u) ? n * 60000 : /^h/.test(u) ? n * 3600000 : n * 86400000;
+    return new Date(now.getTime() + ms);
+  }
+
+  // Time within the string
+  const parseTime = (str) => {
+    let mm = str.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/);
+    if (mm) {
+      let h = parseInt(mm[1], 10); const min = parseInt(mm[2], 10); const ap = mm[3];
+      if (ap === 'pm' && h < 12) h += 12;
+      if (ap === 'am' && h === 12) h = 0;
+      if (h > 23 || min > 59) return null;
+      return `${pad(h)}:${pad(min)}`;
+    }
+    mm = str.match(/\b(\d{1,2})\s*(am|pm)\b/);
+    if (mm) {
+      let h = parseInt(mm[1], 10); const ap = mm[2];
+      if (ap === 'pm' && h < 12) h += 12;
+      if (ap === 'am' && h === 12) h = 0;
+      return `${pad(h)}:00`;
+    }
+    return null;
+  };
+
+  let dateStr = null;
+  let explicitDate = false;
+  if (/\btomorrow\b/.test(t)) { dateStr = dayStr(1); explicitDate = true; }
+  else if (/\btoday\b/.test(t) || /\btonight\b/.test(t)) { dateStr = todayStr; explicitDate = true; }
+  else {
+    let dm = t.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);           // YYYY-MM-DD
+    if (dm) { dateStr = `${dm[1]}-${pad(+dm[2])}-${pad(+dm[3])}`; explicitDate = true; }
+    else {
+      dm = t.match(/\b(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-](\d{2,4}))?\b/); // DD/MM[/YYYY]
+      if (dm) {
+        let dd = +dm[1], mo = +dm[2]; let yy = dm[3] ? +dm[3] : tp.year;
+        if (yy < 100) yy += 2000;
+        if (dd >= 1 && dd <= 31 && mo >= 1 && mo <= 12) { dateStr = `${yy}-${pad(mo)}-${pad(dd)}`; explicitDate = true; }
+      }
+    }
+  }
+
+  const timeStr = parseTime(t) || (explicitDate ? '09:00' : null);
+  if (!timeStr) return null;              // need at least a time
+  if (!dateStr) dateStr = todayStr;        // only a time → today (bumped below if past)
+
+  const dt = localToUTC(dateStr, timeStr, timezone);
+  if (!dt || isNaN(dt.getTime())) return null;
+  // Only a bare time that's already passed today → roll to tomorrow.
+  if (!explicitDate && dt.getTime() <= now.getTime()) {
+    return localToUTC(dayStr(1), timeStr, timezone);
+  }
+  return dt;
 }
 
 function getUserTimezone(userId) {
@@ -1271,6 +1347,32 @@ if (!token) {
       return;
     }
 
+    // ── Reminder wizard: free-text full date & time ──────────────────────────
+    if (session.step === 'remind_when') {
+      const tz = getUserTimezone(link?.user_id);
+      const when = parseReminderWhen(msg.text, tz);
+      if (!when || isNaN(when.getTime())) {
+        bot.sendMessage(chatId,
+          "❌ I couldn't understand that date & time.\n\nTry one of these:\n• `25/12/2026 15:30`\n• `2026-12-25 9:00 AM`\n• `tomorrow 9am`\n• `in 2 hours`",
+          { parse_mode: 'Markdown' });
+        return;
+      }
+      if (when.getTime() <= Date.now()) {
+        bot.sendMessage(chatId, "❌ That time is in the past. Please type a future date & time.", { parse_mode: 'Markdown' });
+        return;
+      }
+      const title = session.remindTitle;
+      db.prepare('INSERT INTO bot_reminders (id, user_id, content, remind_at) VALUES (?,?,?,?)')
+        .run(uuidv4(), link?.user_id, title, when.toISOString());
+      const whenStr = formatDateInTZ(when.toISOString(), tz);
+      clearSession(chatId);
+      bot.sendMessage(chatId,
+        `✅ *Reminder set!*\n\n📝 "${title}"\n📅 ${whenStr}\n\nI'll message you here when it's time.`,
+        { parse_mode: 'Markdown',
+          reply_markup: { inline_keyboard: [[{ text: '⏰ Add another', callback_data: 'menu:remind' }, { text: '🏠 Menu', callback_data: 'menu:back' }]] } });
+      return;
+    }
+
     // ── Task name from menu ──
     if (session.step === 'awaiting_task_name') {
       const taskName = msg.text.trim();
@@ -1364,6 +1466,17 @@ if (!token) {
         chat_id: chatId, message_id: msgId, parse_mode: 'Markdown',
         reply_markup: { inline_keyboard: [[{ text: '⬅️ Back to Menu', callback_data: 'menu:back' }]] },
       });
+      return;
+    }
+
+    // ── Reminder wizard: type a full date & time ──────────────────────────────
+    if (data === 'rwhen:type') {
+      session.step = 'remind_when';
+      bot.editMessageText(
+        `⏰ *New Reminder*\n\n📝 _"${session.remindTitle}"_\n\n📅 Type the full date & time. Examples:\n• \`25/12/2026 15:30\`\n• \`2026-12-25 9:00 AM\`\n• \`tomorrow 9am\`\n• \`in 2 hours\``,
+        { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown',
+          reply_markup: { inline_keyboard: [[{ text: '⬅️ Back to time', callback_data: 'remind_back_time_pick' }]] } }
+      );
       return;
     }
 
@@ -1734,7 +1847,8 @@ if (!token) {
       `).all();
       for (const rem of due) {
         try {
-          bot.sendMessage(rem.chat_id, `⏰ *Reminder:*\n\n${rem.content}`, { parse_mode: 'Markdown' });
+          // Plain text (no parse_mode) so arbitrary reminder content never triggers a Markdown 400.
+          bot.sendMessage(rem.chat_id, `⏰ REMINDER\n\n${rem.content}\n\n— This is your scheduled reminder from Bibix.`);
           db.prepare('UPDATE bot_reminders SET sent = 1 WHERE id = ?').run(rem.id);
         } catch (e) { console.error('[Bot] reminder send error:', e.message); }
       }
