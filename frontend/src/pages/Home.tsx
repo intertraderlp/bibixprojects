@@ -5,6 +5,20 @@ import { format, parseISO } from 'date-fns';
 import Avatar from '../components/ui/Avatar';
 import { useEffect, useRef, useState } from 'react';
 import { Settings, X, Check, Plus, Trash2, Link2, ChevronDown, ExternalLink } from 'lucide-react';
+import api from '../api/client';
+
+// ── Server-backed preferences ───────────────────────────────────────────────
+// Quick Links and World Clocks are saved per-user on the server (table user_prefs,
+// route /api/prefs) so they survive a browser cache clear and sync across devices.
+// localStorage is kept only as an instant-paint cache + a one-time migration source
+// for users who still have their data there.
+async function getPref<T>(key: string): Promise<T | null> {
+  try { const { data } = await api.get(`/prefs/${key}`); return (data?.value ?? null) as T | null; }
+  catch { return null; }
+}
+function putPref(key: string, value: unknown): void {
+  api.put(`/prefs/${key}`, { value }).catch(() => { /* offline/transient — localStorage still holds it */ });
+}
 
 // ── World Clock ───────────────────────────────────────────────────────────────
 
@@ -272,9 +286,26 @@ function WorldClocks({ userId }: { userId: string }) {
   const [search, setSearch] = useState('');
   const modalRef = useRef<HTMLDivElement>(null);
 
+  // Reconcile with the server once on mount: adopt the saved selection if there is
+  // one; otherwise migrate whatever is in this browser's localStorage up to the server.
+  useEffect(() => {
+    let alive = true;
+    getPref<string[]>('world_clocks').then(v => {
+      if (!alive) return;
+      if (Array.isArray(v)) {
+        const valid = v.filter(l => CITIES.some(c => c.label === l));
+        if (valid.length) { setSelected(valid); localStorage.setItem(storageKey, JSON.stringify(valid)); return; }
+      }
+      const raw = localStorage.getItem(storageKey);
+      if (raw) { try { const local = JSON.parse(raw); if (Array.isArray(local) && local.length) putPref('world_clocks', local); } catch { /* ignore */ } }
+    });
+    return () => { alive = false; };
+  }, [storageKey]);
+
   const save = () => {
     setSelected(draft);
     localStorage.setItem(storageKey, JSON.stringify(draft));
+    putPref('world_clocks', draft);
     setEditing(false);
   };
 
@@ -410,9 +441,27 @@ function QuickLinks({ userId }: { userId: string }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<QuickLink[]>([]);
 
+  // Reconcile with the server once on mount: adopt the saved links if there are any;
+  // otherwise migrate whatever is in this browser's localStorage up to the server.
+  useEffect(() => {
+    let alive = true;
+    getPref<QuickLink[]>('quick_links').then(v => {
+      if (!alive) return;
+      if (Array.isArray(v)) {
+        setLinks(v);
+        try { localStorage.setItem(storageKey, JSON.stringify(v)); } catch { /* ignore quota */ }
+        return;
+      }
+      const local = load();
+      if (local.length) putPref('quick_links', local);
+    });
+    return () => { alive = false; };
+  }, [storageKey]);
+
   const persist = (next: QuickLink[]) => {
     setLinks(next);
     try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* ignore quota */ }
+    putPref('quick_links', next);
   };
 
   const openEditor = () => {

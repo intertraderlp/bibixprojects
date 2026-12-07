@@ -123,3 +123,15 @@ CREATE TABLE IF NOT EXISTS automations (
   FOREIGN KEY (board_id) REFERENCES boards(id) ON DELETE CASCADE,
   FOREIGN KEY (created_by) REFERENCES users(id)
 );
+
+-- Per-user UI preferences (Quick Links, World Clocks, …). Key/value, value is JSON
+-- text. Moved off the browser's localStorage so they survive cache clears and sync
+-- across devices. Allowed keys are enforced in the /api/prefs route.
+CREATE TABLE IF NOT EXISTS user_prefs (
+  user_id TEXT NOT NULL,
+  pref_key TEXT NOT NULL,
+  value TEXT NOT NULL DEFAULT '',
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, pref_key),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
