@@ -443,6 +443,26 @@ function formatDateInTZ(isoString, timezone) {
   }
 }
 
+// Build a "prefilled Google Calendar event" link (no OAuth needed — opens the
+// create-event page with title and time filled in, user taps Save).
+// startIso = UTC ISO string; durationMin defaults to 30.
+function gcalLink(title, startIso, durationMin = 30) {
+  try {
+    const start = new Date(startIso);
+    const end = new Date(start.getTime() + durationMin * 60000);
+    const fmt = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z'); // YYYYMMDDTHHMMSSZ
+    const params = new URLSearchParams({
+      action: 'TEMPLATE',
+      text: title || 'Reminder',
+      dates: `${fmt(start)}/${fmt(end)}`,
+      details: 'Created from your Bibix reminder.',
+    });
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  } catch {
+    return null;
+  }
+}
+
 // Parse a free-text "when" into a UTC Date, interpreted in the user's timezone.
 // Accepts: "2026-12-25 15:30", "25/12/2026 9:00", "25/12 9am", "tomorrow 9am",
 // "today 17:00", "3pm" (today, or tomorrow if already past), "in 30 min",
@@ -1370,10 +1390,13 @@ if (!token) {
         .run(uuidv4(), link?.user_id, title, when.toISOString());
       const whenStr = formatDateInTZ(when.toISOString(), tz);
       clearSession(chatId);
+      const gcal = gcalLink(title, when.toISOString());
+      const rows = [];
+      if (gcal) rows.push([{ text: '📅 Add to Google Calendar', url: gcal }]);
+      rows.push([{ text: '⏰ Add another', callback_data: 'menu:remind' }, { text: '🏠 Menu', callback_data: 'menu:back' }]);
       bot.sendMessage(chatId,
-        `✅ *Reminder set!*\n\n📝 "${title}"\n📅 ${whenStr}\n\nI'll message you here when it's time.`,
-        { parse_mode: 'Markdown',
-          reply_markup: { inline_keyboard: [[{ text: '⏰ Add another', callback_data: 'menu:remind' }, { text: '🏠 Menu', callback_data: 'menu:back' }]] } });
+        `✅ *Reminder set!*\n\n📝 "${title}"\n📅 ${whenStr}\n\nI'll message you here when it's time.${gcal ? '\n\nWant it in Google Calendar too? Tap below.' : ''}`,
+        { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
       return;
     }
 
@@ -1516,10 +1539,14 @@ if (!token) {
       const when = formatDateInTZ(remindAt.toISOString(), tz);
       const title = session.remindTitle;
       clearSession(chatId);
+      const gcal = gcalLink(title, remindAt.toISOString());
+      const rows = [];
+      if (gcal) rows.push([{ text: '📅 Add to Google Calendar', url: gcal }]);
+      rows.push([{ text: '⏰ Add another', callback_data: 'menu:remind' }, { text: '🏠 Menu', callback_data: 'menu:back' }]);
       bot.editMessageText(
-        `✅ *Reminder set!*\n\n📝 "${title}"\n📅 ${when}`,
+        `✅ *Reminder set!*\n\n📝 "${title}"\n📅 ${when}${gcal ? '\n\nWant it in Google Calendar too? Tap below.' : ''}`,
         { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown',
-          reply_markup: { inline_keyboard: [[{ text: '⏰ Add another', callback_data: 'menu:remind' }, { text: '🏠 Menu', callback_data: 'menu:back' }]] } }
+          reply_markup: { inline_keyboard: rows } }
       );
       return;
     }
