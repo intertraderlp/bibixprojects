@@ -265,6 +265,7 @@ const TIMEZONES = [
   { label: '🌉 Los Angeles (PT)',tz: 'America/Los_Angeles' },
   { label: '🎸 Mexico City',    tz: 'America/Mexico_City' },
   { label: '🌎 São Paulo',      tz: 'America/Sao_Paulo' },
+  { label: '🇦🇷 Argentina',      tz: 'America/Argentina/Buenos_Aires' },
   { label: '🇬🇧 London (GMT)',  tz: 'Europe/London' },
   { label: '🗼 Paris (CET)',    tz: 'Europe/Paris' },
   { label: '🇪🇸 Spain (Madrid)', tz: 'Europe/Madrid' },
