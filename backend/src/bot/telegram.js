@@ -1838,19 +1838,32 @@ if (!token) {
 
   // ── Reminder + habit scheduler (runs every 60 seconds) ───────────────────
   setInterval(() => {
-    // Due reminders
+    // Due reminders — deliver via Telegram AND PWA push.
+    // LEFT JOIN so a user without a Telegram link still gets the push.
     try {
+      let sendPushToUser = null;
+      try { ({ sendPushToUser } = require('../services/pushNotifications')); } catch (_) {}
       const due = db.prepare(`
         SELECT r.*, tl.chat_id FROM bot_reminders r
-        JOIN telegram_links tl ON r.user_id = tl.user_id
+        LEFT JOIN telegram_links tl ON r.user_id = tl.user_id
         WHERE r.sent = 0 AND datetime(r.remind_at) <= datetime('now')
       `).all();
       for (const rem of due) {
-        try {
-          // Plain text (no parse_mode) so arbitrary reminder content never triggers a Markdown 400.
-          bot.sendMessage(rem.chat_id, `⏰ REMINDER\n\n${rem.content}\n\n— This is your scheduled reminder from Bibix.`);
-          db.prepare('UPDATE bot_reminders SET sent = 1 WHERE id = ?').run(rem.id);
-        } catch (e) { console.error('[Bot] reminder send error:', e.message); }
+        // Telegram message (= phone push for Telegram) when the user is linked.
+        if (rem.chat_id) {
+          try {
+            // Plain text (no parse_mode) so arbitrary reminder content never triggers a Markdown 400.
+            bot.sendMessage(rem.chat_id, `⏰ REMINDER\n\n${rem.content}\n\n— This is your scheduled reminder from Bibix.`);
+          } catch (e) { console.error('[Bot] reminder TG send error:', e.message); }
+        }
+        // PWA / browser push notification to all of the user's subscribed devices.
+        if (sendPushToUser) {
+          try {
+            sendPushToUser(rem.user_id, '⏰ Reminder', rem.content, { url: '/', type: 'reminder' });
+          } catch (e) { console.error('[Bot] reminder push error:', e.message); }
+        }
+        // Mark sent once we've attempted delivery (avoids a tight resend loop).
+        try { db.prepare('UPDATE bot_reminders SET sent = 1 WHERE id = ?').run(rem.id); } catch (e) { console.error('[Bot] reminder mark error:', e.message); }
       }
     } catch (e) { console.error('[Bot] reminder check error:', e.message); }
 
