@@ -6,13 +6,24 @@
 <meta name="bibix-video" content="" />
 <meta name="robots" content="noindex" />
 <title>VideoVue</title>
+<link rel="icon" type="image/svg+xml" href="/watch-assets/vv-favicon.svg" />
+<link rel="apple-touch-icon" href="/watch-assets/vv-favicon.svg" />
+<!-- Decide the age gate before first paint so there's no flash: the admin domain
+     and anyone who already confirmed get the content straight away. -->
+<script>
+  (function () {
+    try {
+      var pub = /(^|\.)videovue\.net$/i.test(location.hostname);
+      if (!pub || localStorage.getItem('vv_age_ok') === '1') document.documentElement.classList.add('age-ok');
+    } catch (e) { document.documentElement.classList.add('age-ok'); }
+  })();
+</script>
 <style>
   :root { --bg:#0f1117; --card:#171a23; --line:#262a36; --text:#e8eaf0; --muted:#8b91a3; --red:#e2445c; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
   header { display:flex; align-items:center; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--card); }
-  .logo { width:32px; height:32px; border-radius:8px; background:var(--red); color:#fff; display:grid; place-items:center; font-weight:700; }
-  .title { font-weight:600; }
+  .brand { height:26px; width:auto; display:block; }
   main { max-width:1000px; margin:20px auto; padding:0 16px; }
   /* Chrome-Web-Store-style header row: title/description on the left, button on the right. */
   .topbar { display:flex; align-items:flex-start; justify-content:space-between; gap:16px 20px; margin:0 0 16px; flex-wrap:wrap; }
@@ -47,10 +58,37 @@
   .error { color:#ff6b81; font-size:14px; margin-top:10px; }
   .hidden { display:none !important; }
   .thumb { position:absolute; inset:0; background:center/contain no-repeat; opacity:.6; }
+  /* ── Age gate (videovue.net only) ── opaque full-screen cover shown before anything plays. */
+  .agegate { position:fixed; inset:0; z-index:9999; background:#0b0d13; display:grid; place-items:center; padding:24px; }
+  html.age-ok .agegate { display:none; }
+  .agebox { max-width:520px; width:100%; text-align:center; background:var(--card); border:1px solid var(--line); border-radius:18px; padding:34px 28px; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+  .agebox .brand { height:30px; margin:0 auto 18px; }
+  .agebox h2 { margin:0 0 12px; font-size:22px; text-transform:uppercase; letter-spacing:.5px; }
+  .agebox p { color:var(--muted); line-height:1.6; margin:0 0 24px; font-size:14px; }
+  .agebtns { display:flex; flex-direction:column; gap:10px; }
+  .agebtn { padding:13px 18px; border-radius:10px; font-weight:600; font-size:15px; cursor:pointer; border:1px solid transparent; font-family:inherit; }
+  .agebtn-primary { background:var(--red); color:#fff; }
+  .agebtn-primary:hover { filter:brightness(1.08); }
+  .agebtn-ghost { background:transparent; color:var(--text); border-color:var(--line); }
+  .agebtn-ghost:hover { background:rgba(255,255,255,.05); }
+  .agefine { color:#6a7183; font-size:12px; margin:18px 0 0; }
+  @media (min-width:480px) { .agebtns { flex-direction:row; justify-content:center; } .agebtn { flex:1; } }
 </style>
 </head>
 <body>
-<header><span class="logo">▶</span><div class="title">VideoVue</div></header>
+<div id="ageGate" class="agegate" role="dialog" aria-modal="true" aria-labelledby="ageTitle">
+  <div class="agebox">
+    <img class="brand" src="/watch-assets/vv-logo.svg" alt="VideoVue" />
+    <h2 id="ageTitle">For adults only</h2>
+    <p>This page may contain age-restricted material. By entering, you confirm that you are at least 18 years old (or the age of majority where you live) and that you consent to viewing such content. Access by minors is prohibited.</p>
+    <div class="agebtns">
+      <button id="ageYes" class="agebtn agebtn-primary" type="button">I am 18 or older — Enter</button>
+      <button id="ageNo" class="agebtn agebtn-ghost" type="button">I am under 18 — Leave</button>
+    </div>
+    <p class="agefine">Your choice is remembered on this device.</p>
+  </div>
+</div>
+<header><img class="brand" src="/watch-assets/vv-logo.svg" alt="VideoVue" /></header>
 <main>
   <!-- Chrome-Web-Store-style header: title + description left, action button right. -->
   <div class="topbar">
@@ -251,8 +289,24 @@
   window.addEventListener('resize', fitStage);
 
   document.addEventListener('contextmenu', e => { if (e.target.closest('.stage')) e.preventDefault(); });
-  // Give the content script a moment to load, then ask.
-  setTimeout(start, 300);
+
+  // ── Age gate ── on videovue.net, require an 18+ confirmation before anything
+  // loads. The admin domain (bibix) and anyone who already confirmed skip it (the
+  // <head> script added .age-ok, which also hides the overlay with no flash).
+  const PUBLIC_DOMAIN = /(^|\.)videovue\.net$/i.test(location.hostname);
+  function ageConfirmed() { try { return !PUBLIC_DOMAIN || localStorage.getItem('vv_age_ok') === '1'; } catch { return !PUBLIC_DOMAIN; } }
+  // Give the content script a moment to load, then ask for the token.
+  function begin() { setTimeout(start, 300); }
+  if (ageConfirmed()) {
+    begin();
+  } else {
+    $('ageYes').addEventListener('click', () => {
+      try { localStorage.setItem('vv_age_ok', '1'); } catch {}
+      document.documentElement.classList.add('age-ok');
+      begin();
+    });
+    $('ageNo').addEventListener('click', () => { location.replace('https://www.google.com/'); });
+  }
 })();
 </script>
 </body>

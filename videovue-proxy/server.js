@@ -42,12 +42,24 @@ const ALLOW = [/^\/watch(\/|$)/, /^\/watch-assets\//, /^\/api\/videos\//];
 const LANDING = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>VideoVue</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%20fill%3D%22none%22%20role%3D%22img%22%20aria-label%3D%22VideoVue%22%3E%0A%20%20%3Crect%20width%3D%22100%22%20height%3D%22100%22%20rx%3D%2224%22%20fill%3D%22%23FFFFFF%22%2F%3E%0A%20%20%3Cg%20transform%3D%22translate(13%2C13)%20scale(0.74)%22%3E%0A%20%20%20%20%3Cg%20stroke%3D%22%2315161A%22%20stroke-width%3D%2212%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%0A%20%20%20%20%20%20%3Cpath%20d%3D%22M34%209%20H9%20V34%22%2F%3E%0A%20%20%20%20%20%20%3Cpath%20d%3D%22M66%209%20H91%20V34%22%2F%3E%0A%20%20%20%20%20%20%3Cpath%20d%3D%22M9%2066%20V91%20H34%22%2F%3E%0A%20%20%20%20%20%20%3Cpath%20d%3D%22M91%2066%20V91%20H66%22%2F%3E%0A%20%20%20%20%3C%2Fg%3E%0A%20%20%20%20%3Cpath%20d%3D%22M37.5%2031%20L50%2069%22%20stroke%3D%22%23FB5A5A%22%20stroke-width%3D%2213.5%22%20stroke-linecap%3D%22round%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M62.5%2031%20L50%2069%22%20stroke%3D%22%2315161A%22%20stroke-width%3D%2213.5%22%20stroke-linecap%3D%22round%22%2F%3E%0A%20%20%3C%2Fg%3E%0A%3C%2Fsvg%3E%0A">
 <style>html,body{height:100%;margin:0}body{display:grid;place-items:center;
 background:#0f1117;color:#e8eaf0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-.c{text-align:center;padding:24px;max-width:420px}.logo{width:56px;height:56px;border-radius:14px;
-background:#e2445c;color:#fff;display:grid;place-items:center;font-size:26px;margin:0 auto 16px}
-h1{font-size:22px;margin:0 0 8px}p{color:#8b91a3;line-height:1.5;margin:0}</style></head>
-<body><div class="c"><div class="logo">&#9654;</div><h1>VideoVue</h1>
+.c{text-align:center;padding:24px;max-width:440px}
+h1{font-size:20px;margin:0 0 8px;font-weight:600}p{color:#8b91a3;line-height:1.5;margin:0}</style></head>
+<body><div class="c"><svg style="height:46px;width:auto;display:block;margin:0 auto 18px" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 120" fill="none" role="img" aria-label="VideoVue">
+  <g transform="translate(10,10)">
+    <g stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M34 9 H9 V34"/>
+      <path d="M66 9 H91 V34"/>
+      <path d="M9 66 V91 H34"/>
+      <path d="M91 66 V91 H66"/>
+    </g>
+    <path d="M37.5 31 L50 69" stroke="#FB5A5A" stroke-width="12.5" stroke-linecap="round"/>
+    <path d="M62.5 31 L50 69" stroke="#FFFFFF" stroke-width="12.5" stroke-linecap="round"/>
+  </g>
+  <text x="138" y="80" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif" font-size="70" font-weight="800" letter-spacing="-3" fill="#FFFFFF">videovue</text>
+</svg>
 <p>Open the specific video link you were sent. It plays right here, no account needed.</p></div></body></html>`;
 
 // Hop-by-hop headers must not be forwarded (RFC 7230 §6.1); let Node manage the
