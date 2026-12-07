@@ -483,6 +483,146 @@ function taskEditFields(bot, chatId, msgId, ctx, link, session, itemId) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// CALENDAR (read-only — upcoming Bibix meetings)
+// ═════════════════════════════════════════════════════════════════════════════
+
+function fmtWhen(iso, tz) {
+  try {
+    return new Date(iso).toLocaleString('en-US', { timeZone: tz || 'UTC', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  } catch (_) { return iso; }
+}
+
+function calHome(bot, chatId, msgId, ctx, link) {
+  const nowIso = new Date().toISOString();
+  let rows = [];
+  try {
+    rows = ctx.db.prepare(
+      'SELECT title, start, location FROM meetings WHERE user_id = ? AND end >= ? ORDER BY start LIMIT 10'
+    ).all(link.user_id, nowIso);
+  } catch (_) { /* meetings table not present yet */ }
+  if (!rows.length) {
+    return render(bot, chatId, msgId, '🗓️ No upcoming meetings.\n\n(Meetings you create in Bibix show here. Google/Microsoft calendars are viewable in the app.)', [MENU()]);
+  }
+  const tz = ctx.getUserTimezone ? ctx.getUserTimezone(link.user_id) : 'UTC';
+  const lines = ['🗓️ Upcoming meetings', ''];
+  rows.forEach(m => lines.push(`• ${m.title}\n   ${fmtWhen(m.start, tz)}${m.location ? ' · ' + m.location : ''}`));
+  return render(bot, chatId, msgId, lines.join('\n'), [MENU()]);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CRM (your own contacts: list, view, add)
+// ═════════════════════════════════════════════════════════════════════════════
+
+function safeJson(s) { try { return JSON.parse(s) || {}; } catch (_) { return {}; } }
+function crmName(d) {
+  return d.name || d.full_name || [d.first_name, d.last_name].filter(Boolean).join(' ').trim() || d.email || d.phone || '';
+}
+
+function crmHome(bot, chatId, msgId) {
+  return render(bot, chatId, msgId, '👥 CRM — your contacts', [
+    [{ text: '📇 Recent contacts', callback_data: 'crm:list' }],
+    [{ text: '➕ Add contact', callback_data: 'crm:add' }],
+    MENU(),
+  ]);
+}
+
+function crmList(bot, chatId, msgId, ctx, link) {
+  const rows = ctx.db.prepare(
+    'SELECT id, contact_num, contact_data FROM crm_contacts WHERE created_by = ? ORDER BY created_at DESC LIMIT 10'
+  ).all(link.user_id);
+  if (!rows.length) return render(bot, chatId, msgId, '📇 No contacts yet.', [[{ text: '➕ Add contact', callback_data: 'crm:add' }], BACK('crm:home')]);
+  const kb = rows.map(r => {
+    const d = safeJson(r.contact_data);
+    const label = crmName(d) || ('Contact #' + (r.contact_num || ''));
+    return [{ text: ('👤 ' + label).slice(0, 60), callback_data: `crmv:${r.id}` }];
+  });
+  kb.push(BACK('crm:home'));
+  return render(bot, chatId, msgId, '📇 Your recent contacts:', kb);
+}
+
+function crmView(bot, chatId, msgId, ctx, link, id) {
+  const r = ctx.db.prepare('SELECT * FROM crm_contacts WHERE id = ? AND created_by = ?').get(id, link.user_id);
+  if (!r) return render(bot, chatId, msgId, 'Contact not found.', [BACK('crm:list')]);
+  const d = safeJson(r.contact_data);
+  const lines = [`👤 ${crmName(d) || 'Contact #' + (r.contact_num || '')}`, ''];
+  const entries = Object.entries(d).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object');
+  if (entries.length) entries.forEach(([k, v]) => lines.push(`${k}: ${v}`));
+  else lines.push('(no details)');
+  return render(bot, chatId, msgId, lines.join('\n'), [BACK('crm:list')]);
+}
+
+function crmAddStart(bot, chatId, msgId, ctx) {
+  const s = ctx.getSession(chatId);
+  s.crmNew = {};
+  s.step = 'crm_name';
+  return render(bot, chatId, msgId, '➕ New contact\n\nWhat is their name?', [[{ text: '❌ Cancel', callback_data: 'crm:home' }]]);
+}
+
+function crmSave(bot, chatId, ctx, link, data) {
+  const id = ctx.uuidv4();
+  const num = ctx.db.prepare('SELECT COALESCE(MAX(contact_num),0)+1 AS n FROM crm_contacts').get().n;
+  ctx.db.prepare('INSERT INTO crm_contacts (id, contact_num, created_by, source, contact_data) VALUES (?,?,?,?,?)')
+    .run(id, num, link.user_id, 'telegram', JSON.stringify(data));
+  return render(bot, chatId, null, `✅ Contact saved: ${crmName(data)}`, [[{ text: '📇 View contacts', callback_data: 'crm:list' }], MENU()]);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// SEARCH (tasks + your contacts)
+// ═════════════════════════════════════════════════════════════════════════════
+
+function srchStart(bot, chatId, msgId, ctx) {
+  const s = ctx.getSession(chatId);
+  s.step = 'srch_q';
+  return render(bot, chatId, msgId, '🔍 Search\n\nType what you are looking for (tasks or contacts):', [[{ text: '❌ Cancel', callback_data: 'menu:work' }]]);
+}
+
+function srchRun(bot, chatId, ctx, link, raw) {
+  const q = '%' + raw.replace(/[%_]/g, ' ').trim() + '%';
+  // Boards the user can access
+  const boardIds = [];
+  for (const ws of ctx.getWorkspacesForUser(link.user_id)) {
+    for (const b of ctx.getBoardsForWorkspace(link.user_id, ws.id)) boardIds.push(b.id);
+  }
+  const kb = [];
+  if (boardIds.length) {
+    const ph = boardIds.map(() => '?').join(',');
+    const items = ctx.db.prepare(
+      `SELECT i.id, i.name, b.name AS bname FROM items i JOIN boards b ON b.id = i.board_id
+       WHERE i.board_id IN (${ph}) AND i.name LIKE ? ORDER BY i.name LIMIT 12`
+    ).all(...boardIds, q);
+    items.forEach(it => kb.push([{ text: `• ${it.name} — ${it.bname}`.slice(0, 60), callback_data: `titem:${it.id}` }]));
+  }
+  const contacts = ctx.db.prepare(
+    'SELECT id, contact_num, contact_data FROM crm_contacts WHERE created_by = ? AND contact_data LIKE ? ORDER BY created_at DESC LIMIT 8'
+  ).all(link.user_id, q);
+  contacts.forEach(c => {
+    const d = safeJson(c.contact_data);
+    kb.push([{ text: `👤 ${crmName(d) || 'Contact #' + (c.contact_num || '')}`.slice(0, 60), callback_data: `crmv:${c.id}` }]);
+  });
+  kb.push(MENU());
+  const header = kb.length > 1 ? `🔍 Results for "${raw}":` : `🔍 Nothing found for "${raw}".`;
+  return render(bot, chatId, null, header, kb);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// NOTIFICATIONS (recent, mark-all-read)
+// ═════════════════════════════════════════════════════════════════════════════
+
+function ntfHome(bot, chatId, msgId, ctx, link) {
+  const rows = ctx.db.prepare(
+    'SELECT title, body, read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 10'
+  ).all(link.user_id);
+  if (!rows.length) return render(bot, chatId, msgId, '🔕 No notifications yet.', [MENU()]);
+  const unread = ctx.db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read = 0').get(link.user_id).c;
+  const lines = [`🔔 Notifications — ${unread} unread`, ''];
+  rows.forEach(n => lines.push(`${n.read ? '• ' : '🔹 '}${n.title}${n.body ? ' — ' + n.body : ''}`));
+  const kb = [];
+  if (unread) kb.push([{ text: '✓ Mark all read', callback_data: 'ntf:readall' }]);
+  kb.push(MENU());
+  return render(bot, chatId, msgId, lines.join('\n'), kb);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // PUBLIC: command registration
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -506,6 +646,30 @@ function initCommands(bot, ctx) {
     ctx.clearSession(msg.chat.id);
     taskPickWorkspace(bot, msg.chat.id, null, ctx, link);
   });
+  bot.onText(/^\/calendar$/, (msg) => {
+    const link = linkOf(msg.chat.id);
+    if (!link) return bot.sendMessage(msg.chat.id, '❌ Not linked. Use /start with your code from Settings.');
+    ctx.clearSession(msg.chat.id);
+    calHome(bot, msg.chat.id, null, ctx, link);
+  });
+  bot.onText(/^\/crm$/, (msg) => {
+    const link = linkOf(msg.chat.id);
+    if (!link) return bot.sendMessage(msg.chat.id, '❌ Not linked. Use /start with your code from Settings.');
+    ctx.clearSession(msg.chat.id);
+    crmHome(bot, msg.chat.id, null);
+  });
+  bot.onText(/^\/search$/, (msg) => {
+    const link = linkOf(msg.chat.id);
+    if (!link) return bot.sendMessage(msg.chat.id, '❌ Not linked. Use /start with your code from Settings.');
+    ctx.clearSession(msg.chat.id);
+    srchStart(bot, msg.chat.id, null, ctx);
+  });
+  bot.onText(/^\/notifications$/, (msg) => {
+    const link = linkOf(msg.chat.id);
+    if (!link) return bot.sendMessage(msg.chat.id, '❌ Not linked. Use /start with your code from Settings.');
+    ctx.clearSession(msg.chat.id);
+    ntfHome(bot, msg.chat.id, null, ctx, link);
+  });
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -516,6 +680,38 @@ function handleMessage(bot, msg, ctx, session, link) {
   const chatId = msg.chat.id;
   const text = (msg.text || '').trim();
   const step = session.step;
+  const skipped = (t) => !t || /^(-|skip|no|none)$/i.test(t);
+
+  // ── Search ──
+  if (step === 'srch_q') {
+    if (!text) { bot.sendMessage(chatId, 'Type something to search for.'); return true; }
+    session.step = null;
+    srchRun(bot, chatId, ctx, link, text);
+    return true;
+  }
+
+  // ── CRM: add contact ──
+  if (step === 'crm_name') {
+    if (!text) { bot.sendMessage(chatId, 'Enter a name.'); return true; }
+    session.crmNew.name = text;
+    session.step = 'crm_email';
+    bot.sendMessage(chatId, 'Email? (or send "-" to skip)');
+    return true;
+  }
+  if (step === 'crm_email') {
+    if (!skipped(text)) session.crmNew.email = text;
+    session.step = 'crm_phone';
+    bot.sendMessage(chatId, 'Phone? (or send "-" to skip)');
+    return true;
+  }
+  if (step === 'crm_phone') {
+    if (!skipped(text)) session.crmNew.phone = text;
+    const data = session.crmNew;
+    session.crmNew = null;
+    session.step = null;
+    crmSave(bot, chatId, ctx, link, data);
+    return true;
+  }
 
   // ── Instagram ──
   if (step === 'ig_post_url') {
@@ -710,6 +906,16 @@ function handleCallback(bot, query, ctx, session, link) {
   }
 
   if (!link) return false;
+
+  // ───────────────────────── Calendar / CRM / Search / Notifications ─────────
+  if (data === 'cal:home') { calHome(bot, chatId, msgId, ctx, link); return true; }
+  if (data === 'crm:home') { ctx.clearSession(chatId); crmHome(bot, chatId, msgId); return true; }
+  if (data === 'crm:list') { crmList(bot, chatId, msgId, ctx, link); return true; }
+  if (data === 'crm:add')  { ctx.clearSession(chatId); crmAddStart(bot, chatId, msgId, ctx); return true; }
+  if (data.startsWith('crmv:')) { crmView(bot, chatId, msgId, ctx, link, data.slice(5)); return true; }
+  if (data === 'srch:home') { ctx.clearSession(chatId); srchStart(bot, chatId, msgId, ctx); return true; }
+  if (data === 'ntf:home') { ntfHome(bot, chatId, msgId, ctx, link); return true; }
+  if (data === 'ntf:readall') { ctx.db.prepare('UPDATE notifications SET read = 1 WHERE user_id = ?').run(link.user_id); ntfHome(bot, chatId, msgId, ctx, link); return true; }
 
   // ───────────────────────── Instagram ─────────────────────────
   if (data === 'ig:new') { ctx.clearSession(chatId); igPickAccount(bot, chatId, msgId, ctx, link); return true; }

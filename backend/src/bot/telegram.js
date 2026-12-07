@@ -285,15 +285,52 @@ const timezoneKeyboard = () => {
   return { inline_keyboard: rows };
 };
 
+// ── Friendly, categorized menu ───────────────────────────────────────────────
+// The top menu is just four welcoming categories; each opens a focused submenu.
+// Everything task/board-related lives under "Boards & Tasks" and starts at the
+// workspace, then drills down (board → group → task).
+const BACK_MENU = [{ text: '⬅️ Back', callback_data: 'menu:back' }];
+
+function menuGreeting(link) {
+  let name = '';
+  try {
+    const u = link && db.prepare('SELECT name FROM users WHERE id = ?').get(link.user_id);
+    name = u && u.name ? u.name.trim().split(/\s+/)[0] : '';
+  } catch (_) {}
+  return `👋 *Hi${name ? ' ' + name : ' there'}!* I'm BibixBot.\n\nWhat would you like to do?`;
+}
+
 const menuKeyboard = () => ({ inline_keyboard: [
-  [{ text: '📝 New Note',       callback_data: 'menu:note'      }, { text: '⏰ Set Reminder',   callback_data: 'menu:remind'    }],
-  [{ text: '🎯 My Habits',      callback_data: 'menu:habits'    }, { text: '⏱️ Focus Session',  callback_data: 'menu:focus'     }],
-  [{ text: '📋 Create Task',    callback_data: 'menu:task'      }, { text: '🔄 Change Board',   callback_data: 'menu:boards'    }],
-  [{ text: '🏢 Workspace',      callback_data: 'menu:workspace' }, { text: '🌍 Timezone',       callback_data: 'menu:timezone'  }],
-  [{ text: '🔔 My Reminders',   callback_data: 'menu:reminders' }, { text: '❓ Help',            callback_data: 'menu:help'      }],
-  [{ text: '📸 Instagram',      callback_data: 'menu:ig'        }, { text: '🧾 Invoices',        callback_data: 'menu:invoices' }],
-  [{ text: '✏️ My Tasks',       callback_data: 'menu:tasks'     }],
-  ...(aiEnabled() ? [[{ text: '🤖 AI Tools',   callback_data: 'menu:ai'        }]] : []),
+  [{ text: '📂 Work',      callback_data: 'menu:work'     }, { text: '✅ For you', callback_data: 'menu:personal' }],
+  [{ text: '🤖 Assistant', callback_data: 'menu:assistant' }],
+]});
+
+const workMenu = () => ({ inline_keyboard: [
+  [{ text: '🗂️ Boards & Tasks', callback_data: 'menu:bt'       }],
+  [{ text: '🗓️ Calendar',       callback_data: 'cal:home'      }, { text: '👥 CRM',       callback_data: 'crm:home'     }],
+  [{ text: '🧾 Invoices',        callback_data: 'menu:invoices' }, { text: '📸 Instagram', callback_data: 'menu:ig'      }],
+  [{ text: '🔍 Search',          callback_data: 'srch:home'     }],
+  BACK_MENU,
+]});
+
+const btMenu = () => ({ inline_keyboard: [
+  [{ text: '➕ New task',             callback_data: 'menu:task'   }],
+  [{ text: '📂 Browse tasks',         callback_data: 'menu:tasks'  }],
+  [{ text: '🔄 Change default board', callback_data: 'menu:boards' }],
+  [{ text: '⬅️ Back', callback_data: 'menu:work' }],
+]});
+
+const personalMenu = () => ({ inline_keyboard: [
+  [{ text: '📝 New Note',     callback_data: 'menu:note'      }, { text: '⏰ Set Reminder',   callback_data: 'menu:remind'    }],
+  [{ text: '🎯 My Habits',    callback_data: 'menu:habits'    }, { text: '⏱️ Focus Session',  callback_data: 'menu:focus'     }],
+  [{ text: '🔔 My Reminders', callback_data: 'menu:reminders' }, { text: '🔕 Notifications',  callback_data: 'ntf:home'       }],
+  BACK_MENU,
+]});
+
+const assistantMenu = () => ({ inline_keyboard: [
+  ...(aiEnabled() ? [[{ text: '🤖 AI Tools', callback_data: 'menu:ai' }]] : []),
+  [{ text: '🌍 Timezone', callback_data: 'menu:timezone' }, { text: '❓ Help', callback_data: 'menu:help' }],
+  BACK_MENU,
 ]});
 
 const aiMenuKeyboard = () => ({ inline_keyboard: [
@@ -607,7 +644,19 @@ if (!token) {
       '/invoices — list, create, copy, edit invoices',
       '',
       '✏️ *Tasks*',
-      '/tasks — browse & edit tasks on your boards',
+      '/tasks — browse & edit tasks (pick workspace → board)',
+      '',
+      '🗓️ *Calendar*',
+      '/calendar — your upcoming meetings',
+      '',
+      '👥 *CRM*',
+      '/crm — view & add contacts',
+      '',
+      '🔍 *Search*',
+      '/search — find tasks and contacts',
+      '',
+      '🔔 *Notifications*',
+      '/notifications — your recent alerts',
       '',
       '/cancel — cancel current action',
     ].join('\n'), { parse_mode: 'Markdown' });
@@ -673,7 +722,7 @@ if (!token) {
     const link   = db.prepare('SELECT * FROM telegram_links WHERE chat_id = ?').get(String(chatId));
     if (!link) { bot.sendMessage(chatId, '❌ Not linked yet. Use /start with your link code from Settings.'); return; }
     clearSession(chatId);
-    bot.sendMessage(chatId, '🤖 *BibixBot Menu*\n\nWhat would you like to do?', { parse_mode: 'Markdown', reply_markup: menuKeyboard() });
+    bot.sendMessage(chatId, menuGreeting(link), { parse_mode: 'Markdown', reply_markup: menuKeyboard() });
   });
 
   // ── /note [content] ───────────────────────────────────────────────────────
@@ -1273,7 +1322,25 @@ if (!token) {
     // ── Menu: back (reopen main menu) ────────────────────────────────────────
     if (data === 'menu:back') {
       clearSession(chatId);
-      bot.editMessageText('🤖 *BibixBot Menu*\n\nWhat would you like to do?', { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown', reply_markup: menuKeyboard() });
+      bot.editMessageText(menuGreeting(link), { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown', reply_markup: menuKeyboard() });
+      return;
+    }
+
+    // ── Menu: categories (submenus) ──────────────────────────────────────────
+    if (data === 'menu:work') {
+      bot.editMessageText('📂 *Work*\n\nBoards, calendar, CRM, invoices and more.', { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown', reply_markup: workMenu() });
+      return;
+    }
+    if (data === 'menu:bt') {
+      bot.editMessageText('🗂️ *Boards & Tasks*\n\nEverything starts from your workspace, then drills down to the board and group.', { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown', reply_markup: btMenu() });
+      return;
+    }
+    if (data === 'menu:personal') {
+      bot.editMessageText('✅ *For you*\n\nNotes, reminders, habits and focus.', { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown', reply_markup: personalMenu() });
+      return;
+    }
+    if (data === 'menu:assistant') {
+      bot.editMessageText('🤖 *Assistant*\n\nAI tools and settings.', { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown', reply_markup: assistantMenu() });
       return;
     }
 
@@ -1445,7 +1512,7 @@ if (!token) {
         ? '\n\n🤖 *AI Tools*\n/ask — ask ChatGPT\n/tldr — summarize text\n/image — generate image\n/tts — text to speech\n/transcribe — voice → text\n/ocr — photo → text'
         : '';
       bot.editMessageText(
-        `*BibixBot Commands*\n\n📋 *Tasks*\n/task [name] — create a task\n🔄 /boards — change default board\n\n📝 /note [text] — save a note\n/notes — your latest notes\n⏰ /remind — set a reminder (guided steps)\n/reminders — pending reminders\n🎯 /habits — your active habits\n⏱️ /focus [min] [title] — focus timer\n🌍 /timezone — set timezone\n📱 /menu — open this menu\n/cancel — cancel current action${aiSection}`,
+        `*BibixBot Commands*\n\n📂 *Work*\n/tasks — browse tasks (workspace → board)\n/task [name] — create a task\n🗓️ /calendar — upcoming meetings\n👥 /crm — contacts\n🧾 /invoices — invoices\n📸 /ig — Instagram batches\n🔍 /search — find anything\n\n✅ *For you*\n📝 /note [text] — save a note\n⏰ /remind — set a reminder\n🎯 /habits — your habits\n⏱️ /focus [min] [title] — focus timer\n🔔 /notifications — recent alerts\n\n🤖 *Assistant*\n🌍 /timezone — set timezone\n📱 /menu — open the menu\n/cancel — cancel current action${aiSection}`,
         { chat_id: chatId, message_id: msgId, parse_mode: 'Markdown', reply_markup: { inline_keyboard: [[{ text: '⬅️ Back to Menu', callback_data: 'menu:back' }]] } }
       );
       return;
