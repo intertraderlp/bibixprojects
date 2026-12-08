@@ -143,3 +143,25 @@ details > div { padding: 0 0 16px; color: #c9cede; }
   .site-header .wrap { padding: 10px 16px; }
   .nav a { font-size: 13px; }
 }
+
+/* Language picker (header) */
+.nav { margin-inline-start: auto; }
+.lang select {
+  background: var(--card); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer;
+}
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Right-to-left languages (Arabic, Urdu) */
+[dir="rtl"] h1, [dir="rtl"] h2 { letter-spacing: 0; }
+[dir="rtl"] ul, [dir="rtl"] ol { padding-left: 0; padding-right: 22px; }
+[dir="rtl"] .notice { border-left: 0; border-right: 3px solid var(--red); border-radius: 10px 0 0 10px; }
+[dir="rtl"] .step { padding: 22px 64px 22px 22px; }
+[dir="rtl"] .step::before { left: auto; right: 20px; }
+[dir="rtl"] .play-btn svg { margin-left: 0; margin-right: 3px; }
+[lang="ur"] body, body[lang="ur"], html[lang="ur"] body {
+  font-family: "Noto Nastaliq Urdu", "Urdu Typesetting", "Jameel Noori Nastaleeq", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.9;
+}
+html[lang="ur"] h1 { line-height: 1.5; }
+html[lang="ar"] body { line-height: 1.8; }

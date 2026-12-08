@@ -26,6 +26,24 @@ and `sitemap.xml`. URLs are clean (`/features`; `/features.html` 301s to it).
 `/watch/*` and `/api/*` are `Disallow`ed in robots.txt so only the marketing
 pages are indexed. Deploy = `git pull` + restart the app (no build).
 
+### Languages
+
+English lives in `site/` itself; every other language is a folder with the same
+file names: `site/es/`, `site/fr/`, `site/it/`, `site/ro/`, `site/cs/`,
+`site/ar/`, `site/ur/` (Arabic and Urdu are right-to-left). URLs follow the
+folder: `/es/`, `/es/features`, … A language picker sits in the header of every
+page and each page carries `hreflang` links to its siblings.
+
+Translators only translate text. After adding or editing any page or language run
+
+```
+node videovue-proxy/scripts/i18n-chrome.js   # stamps <html lang/dir>, canonical, hreflang, picker, link prefixes, sitemap.xml
+node videovue-proxy/scripts/check-site.js    # broken links, missing pages, untranslated chrome, structure parity
+```
+
+Both are idempotent and dependency-free. Legal pages in translations carry a
+note that the English text prevails.
+
 ### Google AdSense
 
 Set one environment variable on the videovue.net Node.js app (cPanel → Setup

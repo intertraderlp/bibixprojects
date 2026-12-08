@@ -80,11 +80,11 @@ function send(res, status, type, body, extra) {
   res.end(body);
 }
 
-function sendFile(res, method, file, status) {
+function sendFile(res, method, file, status, reqPath) {
   const ext = path.extname(file).toLowerCase();
   const type = MIME[ext] || 'application/octet-stream';
   fs.readFile(file, (err, buf) => {
-    if (err) return notFound(res, method);
+    if (err) return notFound(res, method, reqPath);
     let body = buf;
     let cache = 'public, max-age=86400';
     if (ext === '.html') {
@@ -102,12 +102,18 @@ function sendFile(res, method, file, status) {
   });
 }
 
-function notFound(res, method) {
-  const f = path.join(SITE_DIR, '404.html');
-  fs.access(f, (err) => {
-    if (err) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
-    sendFile(res, method, f, 404);
-  });
+// 404 in the visitor's language when the path starts with a language folder
+// that has its own 404.html (site/es/404.html), else the English one.
+function notFound(res, method, reqPath) {
+  const seg = (reqPath || '').split('/')[1] || '';
+  const candidates = /^[a-z]{2}$/.test(seg)
+    ? [path.join(SITE_DIR, seg, '404.html'), path.join(SITE_DIR, '404.html')]
+    : [path.join(SITE_DIR, '404.html')];
+  const tryNext = (i) => {
+    if (i >= candidates.length) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
+    fs.access(candidates[i], (err) => err ? tryNext(i + 1) : sendFile(res, method, candidates[i], 404));
+  };
+  tryNext(0);
 }
 
 function serveSite(req, res, pathOnly) {
@@ -127,25 +133,30 @@ function serveSite(req, res, pathOnly) {
     return send(res, 200, 'text/plain; charset=utf-8', `google.com, ${pub}, DIRECT, f08c47fec0942fa0\n`, { 'cache-control': 'public, max-age=86400' });
   }
 
-  // Canonical clean URLs: /index.html → /, /features.html → /features.
-  if (p === '/index.html') return redirect(res, '/');
+  // Canonical clean URLs: /index.html → /, /es/index.html → /es/, /features.html → /features.
+  if (/\/index\.html$/i.test(p)) return redirect(res, p.replace(/index\.html$/i, ''));
   if (/\.html$/i.test(p)) return redirect(res, p.replace(/\.html$/i, ''));
-  if (p.length > 1 && p.endsWith('/')) return redirect(res, p.replace(/\/+$/, ''));
 
-  const rel = p === '/' ? 'index.html' : p.slice(1);
+  const rel = p === '/' ? '' : p.slice(1);
   const file = path.resolve(SITE_DIR, rel);
-  if (!file.startsWith(SITE_DIR + path.sep)) return notFound(res, method);
+  if (file !== SITE_DIR && !file.startsWith(SITE_DIR + path.sep)) return notFound(res, method, p);
 
   // Hidden files (e.g. .DS_Store) are never served.
-  if (path.basename(file).startsWith('.')) return notFound(res, method);
+  if (path.basename(file).startsWith('.')) return notFound(res, method, p);
 
   fs.stat(file, (err, st) => {
-    if (!err && st.isFile()) return sendFile(res, method, file);
-    // /features → site/features.html
+    // A language folder: /es → /es/ → site/es/index.html
+    if (!err && st.isDirectory()) {
+      if (!p.endsWith('/')) return redirect(res, p + '/');
+      return sendFile(res, method, path.join(file, 'index.html'), 200, p);
+    }
+    if (p.length > 1 && p.endsWith('/')) return redirect(res, p.replace(/\/+$/, ''));
+    if (!err && st.isFile()) return sendFile(res, method, file, 200, p);
+    // /features → site/features.html, /es/features → site/es/features.html
     const html = file + '.html';
     fs.stat(html, (err2, st2) => {
-      if (!err2 && st2.isFile()) return sendFile(res, method, html);
-      notFound(res, method);
+      if (!err2 && st2.isFile()) return sendFile(res, method, html, 200, p);
+      notFound(res, method, p);
     });
   });
 }
