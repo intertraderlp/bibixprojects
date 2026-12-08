@@ -11,12 +11,41 @@ browser ──► https://videovue.net/watch/<token>  ──►  videovue-proxy 
 ```
 
 It only forwards these paths; any other path (including a bare visit to
-`videovue.net`) gets a small self-contained VideoVue landing page and never
+`videovue.net`) is served from the static marketing site in `site/` and never
 exposes Bibix:
 
 - `/watch/*` — the watch page (Bibix injects the per-video Open Graph preview)
 - `/watch-assets/*` — `hls.min.js`, `install.html`
 - `/api/videos/*` — metadata, thumbnail, play-token, and the HLS stream
+
+## The marketing site (`site/`)
+
+Plain HTML/CSS, no build step. Pages: `index`, `features`, `watching` (viewer
+help), `faq`, `about`, `contact`, `privacy`, `terms`, `404`, plus `robots.txt`
+and `sitemap.xml`. URLs are clean (`/features`; `/features.html` 301s to it).
+`/watch/*` and `/api/*` are `Disallow`ed in robots.txt so only the marketing
+pages are indexed. Deploy = `git pull` + restart the app (no build).
+
+### Google AdSense
+
+Set one environment variable on the videovue.net Node.js app (cPanel → Setup
+Node.js App → Environment variables), then restart:
+
+```
+ADSENSE_CLIENT=ca-pub-XXXXXXXXXXXXXXXX
+```
+
+With it set, every page under `site/` gets the AdSense loader script and the
+`google-adsense-account` verification meta tag injected into `<head>`, and
+`/ads.txt` is served (`google.com, pub-…, DIRECT, f08c47fec0942fa0`). Unset =
+nothing injected, `/ads.txt` 404s. Ads are **never** injected into `/watch/*`
+pages — those carry adult content and must stay ad-free under Google policy.
+
+Approval checklist: add `videovue.net` as a site in AdSense (the injected tag is
+the verification), turn on **Auto ads** for the site, and in AdSense → Privacy &
+messaging publish a GDPR consent message (required for EEA/UK visitors; it is
+served by the same script). The contact page uses `hello@videovue.net` — create
+that mailbox or forwarder in cPanel before applying.
 
 ## Why a separate process is safe here
 

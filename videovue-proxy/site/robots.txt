@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /watch/
+Disallow: /watch-assets/
+Disallow: /api/
+
+Sitemap: https://videovue.net/sitemap.xml
