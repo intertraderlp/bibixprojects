@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Video, Upload, Link2, RefreshCw, Trash2, Eye, Copy, Check, AlertCircle, Shield, Ban, Puzzle, Plus, Pencil, X, ExternalLink } from 'lucide-react';
+import { Video, Upload, Link2, RefreshCw, Trash2, Eye, Copy, Check, AlertCircle, Shield, Ban, Puzzle, Plus, Pencil, X, ExternalLink, Images } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import api from '../api/client';
 import toast from 'react-hot-toast';
@@ -7,6 +7,8 @@ import toast from 'react-hot-toast';
 // VideoVue — upload protected videos and hand out share links. A link only plays
 // when the viewer has the VideoVue browser extension installed; no sign-in needed.
 // Backend: backend/src/routes/videos.js. Watch page: videos-watch/index.html.
+// A set of photos can be uploaded too: the server renders them into a slideshow
+// video (one after another, crossfade or cut) and treats it like any video.
 
 interface VideoRow {
   id: string;
@@ -23,6 +25,8 @@ interface VideoRow {
   views: number;
   extension_id: string | null;
   extension: ExtDef | null;
+  kind: 'video' | 'photos';
+  photo_count: number | null;
 }
 interface ViewRow { created_at: string; extension_id: string | null; ip: string | null; user_agent: string | null }
 interface ExtDef { id: string; name: string; url: string; created_at?: string }
@@ -42,6 +46,12 @@ function fmtDate(d: string) {
   return new Date(d.replace(' ', 'T') + (d.endsWith('Z') ? '' : 'Z')).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+const MAX_PHOTOS = 150;
+// Natural order ("img2" before "img10"), the same order the server uses.
+const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const sortPhotos = (files: File[]) => [...files].sort((a, b) => naturalCollator.compare(a.name, b.name));
+const isImage = (f: File) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|heic|heif|tiff?|bmp|avif)$/i.test(f.name);
+
 const statusPill: Record<VideoRow['status'], string> = {
   ready: 'bg-green-100 text-green-700',
   processing: 'bg-amber-100 text-amber-700',
@@ -55,10 +65,17 @@ export default function VideoVuePage() {
   const canUse = isAdmin || user?.permissions?.videovue === true;
   const [videos, setVideos] = useState<VideoRow[]>([]);
   const [ffmpeg, setFfmpeg] = useState(true);
+  const [sharpOk, setSharpOk] = useState(true); // image library needed for photo sets
   const [loading, setLoading] = useState(true);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  // Upload mode: one video file, or a set of photos rendered into a slideshow.
+  const [mode, setMode] = useState<'video' | 'photos'>('video');
+  const [photos, setPhotos] = useState<File[]>([]);
+  const [seconds, setSeconds] = useState(4);
+  const [transition, setTransition] = useState<'fade' | 'cut'>('fade');
+  const photoInput = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [viewsFor, setViewsFor] = useState<{ v: VideoRow; rows: ViewRow[] } | null>(null);
@@ -73,6 +90,7 @@ export default function VideoVuePage() {
       const { data } = await api.get('/videos');
       setVideos(data.videos || []);
       setFfmpeg(data.ffmpeg !== false);
+      setSharpOk(data.sharp !== false);
     } catch (e: any) {
       if (e.response?.status !== 403) toast.error('Failed to load videos');
     } finally { setLoading(false); }
@@ -89,21 +107,42 @@ export default function VideoVuePage() {
     return () => clearInterval(t);
   }, [videos]);
 
+  const addPhotos = (incoming: FileList | File[] | null) => {
+    if (!incoming) return;
+    const fresh = Array.from(incoming).filter(isImage);
+    if (fresh.length === 0) { toast.error('Only image files can be added'); return; }
+    setPhotos(prev => {
+      const seen = new Set(prev.map(f => `${f.name}:${f.size}`));
+      const merged = [...prev, ...fresh.filter(f => !seen.has(`${f.name}:${f.size}`))];
+      if (merged.length > MAX_PHOTOS) toast.error(`At most ${MAX_PHOTOS} photos per slideshow`);
+      return sortPhotos(merged.slice(0, MAX_PHOTOS));
+    });
+    if (photoInput.current) photoInput.current.value = '';
+  };
+  const removePhoto = (i: number) => setPhotos(prev => prev.filter((_, j) => j !== i));
+
   const upload = async () => {
-    if (!file) return;
     const fd = new FormData();
     fd.append('title', title.trim());
     fd.append('description', description.trim());
     if (uploadExtId) fd.append('extension_id', uploadExtId);
-    fd.append('file', file);
+    if (mode === 'photos') {
+      if (photos.length === 0) return;
+      fd.append('seconds', String(seconds));
+      fd.append('transition', transition);
+      for (const p of photos) fd.append('photos', p);
+    } else {
+      if (!file) return;
+      fd.append('file', file);
+    }
     setProgress(0);
     try {
-      await api.post('/videos', fd, {
+      await api.post(mode === 'photos' ? '/videos/photos' : '/videos', fd, {
         timeout: 0,
         onUploadProgress: (e) => { if (e.total) setProgress(Math.round((e.loaded / e.total) * 100)); },
       });
-      toast.success('Uploaded, processing…');
-      setFile(null); setTitle(''); setDescription('');
+      toast.success(mode === 'photos' ? 'Photos uploaded, building the slideshow…' : 'Uploaded, processing…');
+      setFile(null); setPhotos([]); setTitle(''); setDescription('');
       if (fileInput.current) fileInput.current.value = '';
       load();
     } catch (e: any) {
@@ -167,11 +206,27 @@ export default function VideoVuePage() {
 
         {/* Upload */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h2 className="font-semibold text-gray-900 mb-3 flex items-center gap-2"><Upload size={16} /> Upload a video</h2>
+          <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
+            <h2 className="font-semibold text-gray-900 flex items-center gap-2"><Upload size={16} /> {mode === 'photos' ? 'Upload a photo set' : 'Upload a video'}</h2>
+            <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50 text-sm">
+              <button onClick={() => setMode('video')} disabled={progress !== null}
+                className={`px-3 py-1 rounded-md flex items-center gap-1.5 ${mode === 'video' ? 'bg-white shadow-sm text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-800'}`}><Video size={14} /> Video</button>
+              <button onClick={() => setMode('photos')} disabled={progress !== null}
+                className={`px-3 py-1 rounded-md flex items-center gap-1.5 ${mode === 'photos' ? 'bg-white shadow-sm text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-800'}`}><Images size={14} /> Photos</button>
+            </div>
+          </div>
+          {mode === 'photos' && (
+            <p className="text-xs text-gray-500 mb-3">The photos play one after another as a video, in file-name order, and get the same protected link as a video.</p>
+          )}
+          {mode === 'photos' && !sharpOk && (
+            <div className="flex items-center gap-2 bg-red-50 text-red-700 border border-red-200 rounded-lg px-4 py-3 text-sm mb-3">
+              <AlertCircle size={16} /> The image library (sharp) is not installed on the server, photo sets will fail until it is.
+            </div>
+          )}
           <div className="grid md:grid-cols-2 gap-4">
             <div className="space-y-3">
               <div>
-                <label className="block text-xs text-gray-500 mb-1">Title <span className="text-gray-400">(defaults to the file name)</span></label>
+                <label className="block text-xs text-gray-500 mb-1">Title <span className="text-gray-400">({mode === 'photos' ? 'defaults to the photo count' : 'defaults to the file name'})</span></label>
                 <input value={title} onChange={e => setTitle(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
               </div>
               <div>
@@ -186,7 +241,60 @@ export default function VideoVuePage() {
                 </select>
                 {exts.length === 0 && <p className="text-xs text-gray-400 mt-1">Add extensions below to choose one here.</p>}
               </div>
+              {mode === 'photos' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-gray-500 mb-1">Seconds per photo</label>
+                    <input type="number" min={1} max={30} step={0.5} value={seconds}
+                      onChange={e => setSeconds(Math.min(30, Math.max(1, Number(e.target.value) || 1)))}
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-gray-500 mb-1">Transition</label>
+                    <select value={transition} onChange={e => setTransition(e.target.value as 'fade' | 'cut')} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+                      <option value="fade">Crossfade</option>
+                      <option value="cut">Cut</option>
+                    </select>
+                  </div>
+                </div>
+              )}
             </div>
+            {mode === 'photos' ? (
+            <div className="flex flex-col">
+              <div
+                onClick={() => photoInput.current?.click()}
+                onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={e => { e.preventDefault(); setDragOver(false); addPhotos(e.dataTransfer.files); }}
+                className={`flex-1 min-h-[120px] border-2 border-dashed rounded-xl flex flex-col items-center justify-center text-sm cursor-pointer transition p-3 ${dragOver ? 'border-red-400 bg-red-50' : 'border-gray-300 text-gray-500 hover:border-gray-400'}`}
+              >
+                {photos.length > 0 ? (
+                  <div className="w-full" onClick={e => e.stopPropagation()}>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="font-medium text-gray-800">{photos.length} photo{photos.length === 1 ? '' : 's'} · {fmtSize(photos.reduce((n, f) => n + f.size, 0))} · about {fmtDur(photos.length * seconds)}</span>
+                      <button onClick={() => photoInput.current?.click()} className="text-xs text-red-600 hover:underline">Add more</button>
+                    </div>
+                    <div className="grid grid-cols-5 sm:grid-cols-6 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                      {photos.map((p, i) => <PhotoThumb key={`${p.name}:${p.size}`} file={p} index={i} onRemove={() => removePhoto(i)} />)}
+                    </div>
+                  </div>
+                ) : (
+                  <><Images size={22} className="mb-1 text-gray-400" /><span>Drop photos here or click to choose</span><span className="text-xs text-gray-400 mt-1">JPG, PNG, WebP, HEIC · up to {MAX_PHOTOS} photos</span></>
+                )}
+              </div>
+              <input ref={photoInput} type="file" multiple accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif" className="hidden" onChange={e => addPhotos(e.target.files)} />
+              {progress !== null && (
+                <div className="mt-3">
+                  <div className="h-2 bg-gray-200 rounded-full overflow-hidden"><div className="h-full bg-red-500 transition-all" style={{ width: `${progress}%` }} /></div>
+                  <div className="text-xs text-gray-500 mt-1">{progress < 100 ? `Uploading… ${progress}%` : 'Building the slideshow…'}</div>
+                </div>
+              )}
+              <button onClick={upload} disabled={photos.length === 0 || progress !== null || !ffmpeg || !sharpOk}
+                className="mt-3 bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white rounded-lg px-4 py-2 text-sm font-medium">
+                Create slideshow
+              </button>
+            </div>
+            ) : (
             <div className="flex flex-col">
               <div
                 onClick={() => fileInput.current?.click()}
@@ -213,6 +321,7 @@ export default function VideoVuePage() {
                 Upload
               </button>
             </div>
+            )}
           </div>
         </div>
 
@@ -238,6 +347,7 @@ export default function VideoVuePage() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-gray-900 truncate">{v.title}</span>
                       <span className={`text-xs px-2 py-0.5 rounded-full ${statusPill[v.status]}`}>{v.status}</span>
+                      {v.kind === 'photos' && <span className="text-xs px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 flex items-center gap-1"><Images size={11} /> {v.photo_count ? `${v.photo_count} photos` : 'photos'}</span>}
                       {!v.enabled && <span className="text-xs px-2 py-0.5 rounded-full bg-gray-200 text-gray-600">link disabled</span>}
                     </div>
                     {v.description && <div className="text-sm text-gray-500 truncate">{v.description}</div>}
@@ -403,6 +513,24 @@ function Thumb({ id, ready }: { id: string; ready: boolean }) {
   return (
     <div className="w-28 h-16 rounded-lg bg-gray-200 shrink-0 overflow-hidden flex items-center justify-center text-gray-400">
       {src ? <img src={src} alt="" className="w-full h-full object-cover" /> : <Video size={18} />}
+    </div>
+  );
+}
+
+// Preview tile for a photo waiting to be uploaded; the object URL is released on unmount.
+function PhotoThumb({ file, index, onRemove }: { file: File; index: number; onRemove: () => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const u = URL.createObjectURL(file);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [file]);
+  return (
+    <div className="relative aspect-square rounded-md overflow-hidden bg-gray-100 group" title={file.name}>
+      {url && <img src={url} alt="" className="w-full h-full object-cover" onError={() => setUrl(null)} />}
+      {!url && <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-400 px-1 text-center break-all">{file.name}</div>}
+      <span className="absolute bottom-0.5 left-0.5 text-[10px] bg-black/60 text-white rounded px-1">{index + 1}</span>
+      <button onClick={onRemove} title="Remove" className="absolute top-0.5 right-0.5 bg-black/60 text-white rounded p-0.5 opacity-0 group-hover:opacity-100"><X size={11} /></button>
     </div>
   );
 }

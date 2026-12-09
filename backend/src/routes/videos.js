@@ -7,7 +7,9 @@
 //   1. An admin uploads a video (any format) from the Videos page in Bibix.
 //      ffmpeg transcodes it to HLS and encrypts every segment with a per-video
 //      AES-128 key. The raw upload is deleted; the key lives next to the
-//      segments but is never served statically.
+//      segments but is never served statically. A set of photos can be
+//      uploaded instead: they are rendered into a slideshow video first
+//      (buildSlideshow) and then go through exactly the same pipeline.
 //   2. The /watch/<share> page asks the extension (via a content script) for a
 //      *play token*. The extension's background worker requests it from this
 //      server; that request is only honoured when it comes from a
@@ -99,6 +101,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS videovue_extensions (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 )`);
 try { db.exec('ALTER TABLE videos ADD COLUMN extension_id TEXT'); } catch {}
+// 'video' (uploaded file) or 'photos' (slideshow rendered from a photo set).
+try { db.exec("ALTER TABLE videos ADD COLUMN kind TEXT NOT NULL DEFAULT 'video'"); } catch {}
+try { db.exec('ALTER TABLE videos ADD COLUMN photo_count INTEGER'); } catch {}
 
 // Older rows without a share link get one.
 for (const row of db.prepare('SELECT id FROM videos WHERE share_token IS NULL').all()) {
@@ -219,6 +224,134 @@ function transcode(id, srcPath) {
   }
 }
 
+// ── Photo sets → slideshow ─────────────────────────────────────────────────────
+// A photo set is uploaded as multipart field "photos" (several files). Each
+// photo is normalised with sharp (EXIF rotation applied, fitted on a common
+// canvas with black bars), then ffmpeg plays the frames one after another,
+// either with a crossfade (xfade) or with plain cuts, into an mp4 which then
+// takes the normal transcode() path. Nothing downstream knows the difference.
+let sharp = null;
+try { sharp = require('sharp'); } catch { console.warn('[videos] sharp not installed — photo sets will fail. `npm i sharp`.'); }
+
+const MAX_PHOTOS = parseInt(process.env.VIDEO_MAX_PHOTOS || '150', 10);
+const MAX_PHOTO_BYTES = parseInt(process.env.VIDEO_MAX_PHOTO_MB || '40', 10) * 1024 * 1024;
+const SLIDE_FPS = 25;
+const FADE_SEC = 0.7;
+
+const uploadPhotos = multer({
+  storage: multer.diskStorage({
+    destination: INCOMING_DIR,
+    filename: (req, file, cb) => cb(null, `${uuidv4()}${path.extname(file.originalname || '').toLowerCase()}`),
+  }),
+  limits: { fileSize: MAX_PHOTO_BYTES, files: MAX_PHOTOS },
+  fileFilter: (req, file, cb) => cb(null, /^image\//.test(file.mimetype) || /\.(jpe?g|png|webp|gif|heic|heif|tiff?|bmp|avif)$/i.test(file.originalname || '')),
+});
+
+// Natural file-name order ("photo2" before "photo10") so a numbered export
+// plays in the order the creator intended.
+const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function sortPhotos(files) {
+  return [...files].sort((a, b) => naturalCollator.compare(a.originalname || '', b.originalname || ''));
+}
+
+function slideshowOptions(body) {
+  let seconds = parseFloat(body.seconds);
+  if (!Number.isFinite(seconds)) seconds = 4;
+  seconds = Math.min(30, Math.max(1, seconds));
+  const transition = body.transition === 'cut' ? 'cut' : 'fade';
+  return { seconds, transition };
+}
+
+// Build data/videos/_incoming/<id>-slideshow.mp4 from the uploaded photos, then
+// hand it to transcode(). Errors land on the row like any transcode error.
+async function buildSlideshow(id, files, opts) {
+  const framesDir = path.join(INCOMING_DIR, `${id}-frames`);
+  const outPath = path.join(INCOMING_DIR, `${id}-slideshow.mp4`);
+  const cleanup = () => {
+    for (const f of files) { try { fs.unlinkSync(f.path); } catch {} }
+    try { fs.rmSync(framesDir, { recursive: true, force: true }); } catch {}
+  };
+  const fail = (msg) => {
+    cleanup();
+    try { fs.unlinkSync(outPath); } catch {}
+    db.prepare("UPDATE videos SET status='error', error=? WHERE id=?").run(String(msg).slice(0, 500), id);
+    console.error('[videos] slideshow failed', id, msg);
+  };
+  try {
+    if (!sharp) throw new Error('sharp is not installed on the server');
+    fs.mkdirSync(framesDir, { recursive: true });
+
+    // Canvas orientation follows the majority of the photos. Everything is
+    // fitted inside it; mixed sets get black bars rather than crops.
+    let portrait = 0;
+    const metas = [];
+    for (const f of files) {
+      const m = await sharp(f.path).metadata().catch(e => { throw new Error(`${f.originalname}: ${e.message}`); });
+      const swap = (m.orientation || 1) >= 5;
+      const w = swap ? m.height : m.width, h = swap ? m.width : m.height;
+      if (!w || !h) throw new Error(`${f.originalname}: not a readable image`);
+      if (h > w) portrait++;
+      metas.push({ w, h });
+    }
+    const [W, H] = portrait > files.length / 2 ? [720, 1280] : [1280, 720];
+
+    const frames = [];
+    for (let i = 0; i < files.length; i++) {
+      const out = path.join(framesDir, `f_${String(i).padStart(4, '0')}.jpg`);
+      await sharp(files[i].path, { animated: false })
+        .rotate()                                   // apply EXIF orientation
+        .resize(W, H, { fit: 'contain', background: '#000' })
+        .flatten({ background: '#000' })
+        .jpeg({ quality: 90, chromaSubsampling: '4:2:0' })
+        .toFile(out)
+        .catch(e => { throw new Error(`${files[i].originalname}: ${e.message}`); });
+      frames.push(out);
+    }
+
+    const D = opts.seconds;
+    const args = ['-y'];
+    let filter;
+    if (opts.transition === 'fade' && frames.length > 1) {
+      // One looped input per frame, chained with xfade. Each transition eats
+      // FADE_SEC from the running total, so offset_k = k * (D - FADE_SEC).
+      for (const f of frames) args.push('-framerate', String(SLIDE_FPS), '-loop', '1', '-t', String(D), '-i', f);
+      const parts = frames.map((_, i) => `[${i}:v]format=yuv420p,setsar=1,settb=AVTB,fps=${SLIDE_FPS}[v${i}]`);
+      let prev = 'v0';
+      for (let i = 1; i < frames.length; i++) {
+        const out = i === frames.length - 1 ? 'vout' : `x${i}`;
+        const offset = (i * (D - FADE_SEC)).toFixed(3);
+        parts.push(`[${prev}][v${i}]xfade=transition=fade:duration=${FADE_SEC}:offset=${offset}[${out}]`);
+        prev = out;
+      }
+      filter = parts.join(';');
+      args.push('-filter_complex', filter, '-map', '[vout]');
+    } else {
+      // Plain cuts: the concat demuxer with a duration per entry. Older ffmpeg
+      // builds drop the last duration, so the last frame is listed again and
+      // the output is capped at the intended length with -t.
+      const list = path.join(framesDir, 'list.txt');
+      const lines = [];
+      for (const f of frames) lines.push(`file '${f}'`, `duration ${D}`);
+      lines.push(`file '${frames[frames.length - 1]}'`);
+      fs.writeFileSync(list, lines.join('\n') + '\n');
+      args.push('-f', 'concat', '-safe', '0', '-i', list, '-vf', `format=yuv420p,setsar=1,fps=${SLIDE_FPS}`, '-t', String(frames.length * D));
+    }
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', outPath);
+
+    await new Promise((resolve, reject) => {
+      const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      proc.stderr.on('data', d => { stderr += d; if (stderr.length > 20000) stderr = stderr.slice(-10000); });
+      proc.on('error', reject);
+      proc.on('close', code => code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr.split('\n').filter(Boolean).slice(-3).join(' | ')}`)));
+    });
+    cleanup();
+    transcode(id, outPath);
+  } catch (e) {
+    fail(e.message || e);
+  }
+}
+
 // ── Play tokens ────────────────────────────────────────────────────────────────
 function extensionIdFromOrigin(origin) {
   const m = /^chrome-extension:\/\/([a-z]{32})$/.exec(origin || '');
@@ -284,7 +417,7 @@ function requirePlayToken(req, res, next) {
 function adminRow(req, v) {
   const views = db.prepare('SELECT COUNT(*) AS n FROM video_plays WHERE video_id = ?').get(v.id).n;
   const extension = extensionFor(v);
-  return { id: v.id, title: v.title, description: v.description, duration: v.duration, size: v.size, status: v.status, error: v.error, created_at: v.created_at, original_name: v.original_name, enabled: !!v.enabled, share_url: shareUrl(req, v), views, extension_id: v.extension_id || null, extension };
+  return { id: v.id, title: v.title, description: v.description, duration: v.duration, size: v.size, status: v.status, error: v.error, created_at: v.created_at, original_name: v.original_name, enabled: !!v.enabled, share_url: shareUrl(req, v), views, extension_id: v.extension_id || null, extension, kind: v.kind || 'video', photo_count: v.photo_count || null };
 }
 
 // ── Routes: public, used by the /watch page (no login) ─────────────────────────
@@ -332,7 +465,7 @@ router.post('/watch/:share/play-token', requirePlaybackAllowed, (req, res) => {
 // ── Routes: admin library (Videos page in Bibix) ───────────────────────────────
 router.get('/', authenticate, requireVideoVue, (req, res) => {
   const rows = db.prepare('SELECT * FROM videos ORDER BY created_at DESC').all();
-  res.json({ videos: rows.map(v => adminRow(req, v)), ffmpeg: !!FFMPEG });
+  res.json({ videos: rows.map(v => adminRow(req, v)), ffmpeg: !!FFMPEG, sharp: !!sharp });
 });
 
 // POST /api/videos — admin upload (multipart field "file", optional title/description)
@@ -348,6 +481,33 @@ router.post('/', authenticate, requireVideoVue, (req, res) => {
       .run(id, title, (req.body.description || '').trim() || null, req.file.originalname, req.file.size, 'processing', req.user.id, newShareToken(), extensionId);
     fs.mkdirSync(videoDir(id), { recursive: true });
     setImmediate(() => { try { transcode(id, req.file.path); } catch (e) { db.prepare("UPDATE videos SET status='error', error=? WHERE id=?").run(e.message, id); } });
+    res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(id)));
+  });
+});
+
+// POST /api/videos/photos — admin upload of a photo set (multipart field
+// "photos", several files; optional title/description/extension_id,
+// seconds per photo 1–30 (default 4), transition "fade" | "cut").
+router.post('/photos', authenticate, requireVideoVue, (req, res) => {
+  if (!FFMPEG) return res.status(500).json({ error: 'ffmpeg is not installed on the server' });
+  if (!sharp) return res.status(500).json({ error: 'sharp is not installed on the server' });
+  uploadPhotos.array('photos', MAX_PHOTOS)(req, res, (err) => {
+    if (err) {
+      const msg = err.code === 'LIMIT_FILE_SIZE' ? `A photo is too large (max ${Math.round(MAX_PHOTO_BYTES / 1048576)} MB each)`
+        : err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE' ? `Too many photos (max ${MAX_PHOTOS})` : err.message;
+      return res.status(400).json({ error: msg });
+    }
+    const files = sortPhotos(req.files || []);
+    if (files.length === 0) return res.status(400).json({ error: 'No photos uploaded (field "photos")' });
+    const opts = slideshowOptions(req.body);
+    const id = uuidv4();
+    const title = (req.body.title || '').trim() || `${files.length} photo${files.length === 1 ? '' : 's'}`;
+    const extensionId = validExtensionId(req.body.extension_id);
+    const size = files.reduce((n, f) => n + (f.size || 0), 0);
+    db.prepare('INSERT INTO videos (id, title, description, original_name, size, status, uploaded_by, share_token, extension_id, kind, photo_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, title, (req.body.description || '').trim() || null, `${files.length} photo${files.length === 1 ? '' : 's'}`, size, 'processing', req.user.id, newShareToken(), extensionId, 'photos', files.length);
+    fs.mkdirSync(videoDir(id), { recursive: true });
+    setImmediate(() => { buildSlideshow(id, files, opts); });
     res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(id)));
   });
 });
