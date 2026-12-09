@@ -207,8 +207,9 @@ function transcode(id, srcPath) {
   proc.on('error', (e) => finish(e.message));
   proc.on('close', (code) => {
     if (code !== 0) return finish(`ffmpeg exited ${code}: ${stderr.split('\n').filter(Boolean).slice(-3).join(' | ')}`);
-    // Thumbnail at ~1s (best effort)
-    try { execFileSync(FFMPEG, ['-y', '-ss', '1', '-i', srcPath, '-frames:v', '1', '-vf', "scale='min(480,iw)':-2", path.join(dir, 'thumb.jpg')], { stdio: 'ignore' }); } catch {}
+    // Thumbnail at ~1s (best effort). Large enough for a chat-app link preview
+    // card (Facebook wants at least 600px wide) and kept under ~300 KB for WhatsApp.
+    try { execFileSync(FFMPEG, ['-y', '-ss', '1', '-i', srcPath, '-frames:v', '1', '-vf', "scale='min(1200,iw)':-2", '-q:v', '4', path.join(dir, 'thumb.jpg')], { stdio: 'ignore' }); } catch {}
     finish(null);
   });
   function finish(err) {
