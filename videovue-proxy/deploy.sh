@@ -2,22 +2,25 @@
 # ── videovue.net deploy (NameHero cPanel) ────────────────────────────────────
 # Run from the cPanel terminal:
 #   cd ~/bibixprojects && git fetch origin main && git show FETCH_HEAD:videovue-proxy/deploy.sh > /tmp/vv.sh && bash /tmp/vv.sh
+# To deploy a branch that is not merged yet, name it (fetch it the same way):
+#   cd ~/bibixprojects && git fetch origin my-branch && git show FETCH_HEAD:videovue-proxy/deploy.sh > /tmp/vv.sh && bash /tmp/vv.sh my-branch
 #
-# What it does: resets the checkout to origin/main, restarts the videovue.net
+# What it does: resets the checkout to origin/<branch> (default main), restarts the videovue.net
 # Node app (the proxy + static site), restarts the Bibix lsnode worker so the
 # updated watch page is served, then smoke-checks videovue.net.
 # No build step: the site and the watch page are plain files.
 
 set -uo pipefail
 ROOT="$HOME/bibixprojects"
+BRANCH="${1:-main}"
 say() { echo "[$(date '+%H:%M:%S')] $*"; }
 
 # 1. Code
 cd "$ROOT" || { say "FAIL: $ROOT not found"; exit 1; }
 BEFORE=$(git rev-parse --short HEAD)
-git fetch -q origin main || { say "FAIL: git fetch"; exit 1; }
-git reset -q --hard origin/main || { say "FAIL: git reset"; exit 1; }
-say "code: $BEFORE -> $(git rev-parse --short HEAD) ($(git log -1 --format=%s | cut -c1-70))"
+git fetch -q origin "$BRANCH" || { say "FAIL: git fetch $BRANCH"; exit 1; }
+git reset -q --hard FETCH_HEAD || { say "FAIL: git reset"; exit 1; }
+say "code ($BRANCH): $BEFORE -> $(git rev-parse --short HEAD) ($(git log -1 --format=%s | cut -c1-70))"
 [ -f "$ROOT/videovue-proxy/site/index.html" ] || { say "FAIL: videovue-proxy/site missing after reset"; exit 1; }
 
 # 2. Restart the videovue.net app (Passenger; stateless, safe to restart)
