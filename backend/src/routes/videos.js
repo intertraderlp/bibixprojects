@@ -513,6 +513,33 @@ router.post('/photos', authenticate, requireVideoVue, (req, res) => {
   });
 });
 
+// GET /api/videos/views — play log across all videos (admin), newest first.
+// Filters: video_id, from / to as "YYYY-MM-DD HH:MM:SS" in UTC (the client turns
+// its local day boundaries into UTC), tz = minutes to add when grouping by day.
+// Declared before '/:id' so 'views' isn't captured as a video id.
+router.get('/views', authenticate, requireVideoVue, (req, res) => {
+  const where = [];
+  const args = [];
+  const videoId = String(req.query.video_id || '').trim();
+  if (videoId) { where.push('p.video_id = ?'); args.push(videoId); }
+  const stamp = (v) => { const m = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?))?/.exec(String(v || '').trim()); return m ? `${m[1]} ${m[2] || '00:00:00'}` : null; };
+  const from = stamp(req.query.from); if (from) { where.push('p.created_at >= ?'); args.push(from); }
+  const toRaw = String(req.query.to || '').trim();
+  const to = stamp(toRaw); if (to) { where.push('p.created_at <= ?'); args.push(/[ T]\d/.test(toRaw) ? to : `${to.slice(0, 10)} 23:59:59`); }
+  const sql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+  const limit = Math.min(2000, Math.max(1, parseInt(req.query.limit, 10) || 500));
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  const tz = Math.max(-840, Math.min(840, parseInt(req.query.tz, 10) || 0));
+  const rows = db.prepare(`SELECT p.created_at, p.video_id, COALESCE(v.title, '(deleted video)') AS title, p.extension_id, p.ip, p.user_agent
+    FROM video_plays p LEFT JOIN videos v ON v.id = p.video_id${sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+  const totals = db.prepare(`SELECT COUNT(*) AS n, COUNT(DISTINCT p.ip) AS ips FROM video_plays p${sql}`).get(...args);
+  const perVideo = db.prepare(`SELECT p.video_id, COALESCE(v.title, '(deleted video)') AS title, COUNT(*) AS n
+    FROM video_plays p LEFT JOIN videos v ON v.id = p.video_id${sql} GROUP BY p.video_id ORDER BY n DESC`).all(...args);
+  const perDay = db.prepare(`SELECT date(p.created_at, ? || ' minutes') AS day, COUNT(*) AS n
+    FROM video_plays p${sql} GROUP BY day ORDER BY day DESC LIMIT 90`).all(String(tz), ...args);
+  res.json({ views: rows, total: totals.n, unique_ips: totals.ips, per_video: perVideo, per_day: perDay, limit, offset });
+});
+
 // ── Routes: extension catalogue (admin) — browser extensions a video can require ──
 // Declared before '/:id' so '/ext' isn't captured as a video id.
 router.get('/ext', authenticate, requireVideoVue, (req, res) => {

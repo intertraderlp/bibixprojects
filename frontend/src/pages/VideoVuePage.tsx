@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Video, Upload, Link2, RefreshCw, Trash2, Eye, Copy, Check, AlertCircle, Shield, Ban, Puzzle, Plus, Pencil, X, ExternalLink, Images } from 'lucide-react';
+import { Video, Upload, Link2, RefreshCw, Trash2, Eye, Copy, Check, AlertCircle, Shield, Ban, Puzzle, Plus, Pencil, X, ExternalLink, Images, BarChart3, Download } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import api from '../api/client';
 import toast from 'react-hot-toast';
@@ -28,7 +28,8 @@ interface VideoRow {
   kind: 'video' | 'photos';
   photo_count: number | null;
 }
-interface ViewRow { created_at: string; extension_id: string | null; ip: string | null; user_agent: string | null }
+interface ViewRow { created_at: string; video_id: string; title: string; extension_id: string | null; ip: string | null; user_agent: string | null }
+interface ViewsData { views: ViewRow[]; total: number; unique_ips: number; per_video: { video_id: string; title: string; n: number }[]; per_day: { day: string; n: number }[]; limit: number; offset: number }
 interface ExtDef { id: string; name: string; url: string; created_at?: string }
 
 function fmtSize(b: number | null) {
@@ -78,7 +79,10 @@ export default function VideoVuePage() {
   const photoInput = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [viewsFor, setViewsFor] = useState<{ v: VideoRow; rows: ViewRow[] } | null>(null);
+  // Views panel: which video it is filtered to ('' = all) and whether it is open.
+  const [viewsVideo, setViewsVideo] = useState<string>('');
+  const [viewsOpen, setViewsOpen] = useState(false);
+  const viewsRef = useRef<HTMLDivElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   // Extension catalogue (browser extensions a video can require to play).
@@ -165,8 +169,10 @@ export default function VideoVuePage() {
     if (!confirm(`Delete "${v.title}" permanently?`)) return;
     try { await api.delete(`/videos/${v.id}`); toast.success('Deleted'); load(); } catch { toast.error('Failed'); }
   };
-  const showViews = async (v: VideoRow) => {
-    try { const { data } = await api.get(`/videos/${v.id}/views`); setViewsFor({ v, rows: data.views || [] }); } catch { toast.error('Failed'); }
+  // The eye button opens the Views panel filtered to that video.
+  const showViews = (v: VideoRow) => {
+    setViewsVideo(v.id); setViewsOpen(true);
+    setTimeout(() => viewsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
   // Assign (or clear) which extension a video requires to play.
   const setVideoExt = async (v: VideoRow, extId: string) => {
@@ -332,7 +338,11 @@ export default function VideoVuePage() {
         <div className="bg-white rounded-xl border border-gray-200">
           <div className="px-5 py-3 border-b border-gray-200 flex items-center justify-between">
             <h2 className="font-semibold text-gray-900">Videos</h2>
-            <button onClick={load} className="text-gray-500 hover:text-gray-800 p-1 rounded" title="Reload"><RefreshCw size={15} /></button>
+            <div className="flex items-center gap-2">
+              <button onClick={() => { setViewsVideo(''); setViewsOpen(true); setTimeout(() => viewsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }}
+                className="text-xs flex items-center gap-1 border border-gray-200 rounded px-2 py-1 hover:bg-gray-50 text-gray-700"><BarChart3 size={13} /> All views</button>
+              <button onClick={load} className="text-gray-500 hover:text-gray-800 p-1 rounded" title="Reload"><RefreshCw size={15} /></button>
+            </div>
           </div>
           {loading ? (
             <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
@@ -385,38 +395,17 @@ export default function VideoVuePage() {
           )}
         </div>
 
+        {/* Views across all videos, filterable by video and date */}
+        <div ref={viewsRef}>
+          <ViewsPanel videos={videos} videoId={viewsVideo} onVideoId={setViewsVideo} open={viewsOpen} onToggle={() => setViewsOpen(o => !o)} />
+        </div>
+
         <div className="text-xs text-gray-400 leading-relaxed">
           Viewers need the VideoVue Chrome extension (folder <code>extension-video</code> in the repo; install guide at <a className="underline" href="/watch-assets/install.html" target="_blank" rel="noreferrer">/watch-assets/install.html</a>).
           This stops links from working without the extension. It does not prevent screen recording.
         </div>
       </div>
 
-      {viewsFor && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50" onClick={() => setViewsFor(null)}>
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[80vh] overflow-hidden flex flex-col" onClick={e => e.stopPropagation()}>
-            <div className="px-5 py-3 border-b border-gray-200 font-semibold text-gray-900">Views · {viewsFor.v.title}</div>
-            <div className="overflow-y-auto">
-              {viewsFor.rows.length === 0 ? (
-                <div className="p-6 text-sm text-gray-400 text-center">No views yet</div>
-              ) : (
-                <table className="w-full text-sm">
-                  <thead className="text-xs text-gray-500"><tr><th className="text-left px-5 py-2">When</th><th className="text-left px-2 py-2">IP</th><th className="text-left px-2 py-2">Extension</th></tr></thead>
-                  <tbody>
-                    {viewsFor.rows.map((r, i) => (
-                      <tr key={i} className="border-t border-gray-100">
-                        <td className="px-5 py-2 whitespace-nowrap">{fmtDate(r.created_at)}</td>
-                        <td className="px-2 py-2 font-mono text-xs">{r.ip || '—'}</td>
-                        <td className="px-2 py-2 font-mono text-xs truncate max-w-[160px]" title={r.extension_id || ''}>{r.extension_id ? r.extension_id.slice(0, 10) + '…' : '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-            <div className="px-5 py-3 border-t border-gray-200 text-right"><button onClick={() => setViewsFor(null)} className="text-sm px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50">Close</button></div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -531,6 +520,161 @@ function PhotoThumb({ file, index, onRemove }: { file: File; index: number; onRe
       {!url && <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-400 px-1 text-center break-all">{file.name}</div>}
       <span className="absolute bottom-0.5 left-0.5 text-[10px] bg-black/60 text-white rounded px-1">{index + 1}</span>
       <button onClick={onRemove} title="Remove" className="absolute top-0.5 right-0.5 bg-black/60 text-white rounded p-0.5 opacity-0 group-hover:opacity-100"><X size={11} /></button>
+    </div>
+  );
+}
+
+// ── Views panel ───────────────────────────────────────────────────────────────
+// Play log across all videos with video + date filters, totals, a per-day
+// breakdown and CSV export. Backend: GET /api/videos/views.
+type Range = 'today' | '7d' | '30d' | 'all' | 'custom';
+function localDay(d: Date) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+// Local calendar day boundary → UTC "YYYY-MM-DD HH:MM:SS" as stored by SQLite.
+function utcStamp(day: string, endOfDay: boolean) {
+  const [y, m, d] = day.split('-').map(Number);
+  const t = endOfDay ? new Date(y, m - 1, d, 23, 59, 59) : new Date(y, m - 1, d, 0, 0, 0);
+  return t.toISOString().slice(0, 19).replace('T', ' ');
+}
+function describeUA(ua: string | null) {
+  if (!ua) return '—';
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  const br = /Instagram/.test(ua) ? 'Instagram' : /FBAN|FBAV/.test(ua) ? 'Facebook' : /Telegram/.test(ua) ? 'Telegram' : /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /Firefox\//.test(ua) ? 'Firefox' : '';
+  return [os, br].filter(Boolean).join(' · ') || ua.slice(0, 30);
+}
+function ViewsPanel({ videos, videoId, onVideoId, open, onToggle }: { videos: VideoRow[]; videoId: string; onVideoId: (id: string) => void; open: boolean; onToggle: () => void }) {
+  const [range, setRange] = useState<Range>('30d');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [data, setData] = useState<ViewsData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [showDays, setShowDays] = useState(false);
+
+  // Effective date window for the current range.
+  const dateWindow = (): { from: string; to: string } => {
+    const today = new Date();
+    if (range === 'today') { const d = localDay(today); return { from: d, to: d }; }
+    if (range === '7d' || range === '30d') { const s = new Date(today); s.setDate(s.getDate() - (range === '7d' ? 6 : 29)); return { from: localDay(s), to: localDay(today) }; }
+    if (range === 'custom') return { from, to };
+    return { from: '', to: '' };
+  };
+
+  const fetchViews = async (offset = 0) => {
+    setLoading(true);
+    try {
+      const w = dateWindow();
+      const params: Record<string, string | number> = { limit: 500, offset, tz: -new Date().getTimezoneOffset() };
+      if (videoId) params.video_id = videoId;
+      if (w.from) params.from = utcStamp(w.from, false);
+      if (w.to) params.to = utcStamp(w.to, true);
+      const { data: d } = await api.get('/videos/views', { params });
+      setData(prev => offset && prev ? { ...d, views: [...prev.views, ...d.views] } : d);
+    } catch { toast.error('Failed to load views'); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { if (open) fetchViews(0); /* eslint-disable-line react-hooks/exhaustive-deps */ }, [open, videoId, range, from, to]);
+
+  const exportCsv = () => {
+    if (!data) return;
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [['when_utc', 'video', 'ip', 'via', 'device', 'user_agent'].join(',')];
+    for (const r of data.views) lines.push([r.created_at, r.title, r.ip, r.extension_id === 'mobile' ? 'mobile' : r.extension_id || '', describeUA(r.user_agent), r.user_agent].map(esc).join(','));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+    a.download = `videovue-views-${localDay(new Date())}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  const rangeBtn = (r: Range, label: string) => (
+    <button key={r} onClick={() => setRange(r)} className={`px-2.5 py-1 rounded-md text-xs ${range === r ? 'bg-white shadow-sm text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-800'}`}>{label}</button>
+  );
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-200">
+      <button onClick={onToggle} className="w-full px-5 py-3 flex items-center justify-between text-left">
+        <h2 className="font-semibold text-gray-900 flex items-center gap-2"><BarChart3 size={16} /> Views</h2>
+        <span className="text-xs text-gray-500">{open ? 'Hide' : 'Show'}</span>
+      </button>
+      {open && (
+        <div className="border-t border-gray-200">
+          <div className="px-5 py-3 flex flex-wrap items-center gap-2 border-b border-gray-100 bg-gray-50/60">
+            <select value={videoId} onChange={e => onVideoId(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm bg-white max-w-[260px]">
+              <option value="">All videos</option>
+              {videos.map(v => <option key={v.id} value={v.id}>{v.title}</option>)}
+            </select>
+            <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-100">
+              {rangeBtn('today', 'Today')}{rangeBtn('7d', '7 days')}{rangeBtn('30d', '30 days')}{rangeBtn('all', 'All time')}{rangeBtn('custom', 'Dates…')}
+            </div>
+            {range === 'custom' && (
+              <div className="flex items-center gap-1 text-sm">
+                <input type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm" />
+                <span className="text-gray-400">to</span>
+                <input type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm" />
+              </div>
+            )}
+            <div className="flex-1" />
+            <button onClick={() => fetchViews(0)} className="text-gray-500 hover:text-gray-800 p-1 rounded" title="Reload"><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
+            <button onClick={exportCsv} disabled={!data || data.views.length === 0} className="text-xs flex items-center gap-1 border border-gray-200 rounded px-2 py-1 hover:bg-gray-50 disabled:opacity-50 bg-white"><Download size={13} /> CSV</button>
+          </div>
+
+          {data && (
+            <div className="px-5 py-3 flex flex-wrap gap-x-6 gap-y-1 text-sm border-b border-gray-100">
+              <span><span className="font-semibold text-gray-900">{data.total}</span> <span className="text-gray-500">view{data.total === 1 ? '' : 's'}</span></span>
+              <span><span className="font-semibold text-gray-900">{data.unique_ips}</span> <span className="text-gray-500">unique IP{data.unique_ips === 1 ? '' : 's'}</span></span>
+              {!videoId && data.per_video.length > 1 && <span className="text-gray-500">{data.per_video.length} videos</span>}
+              {data.per_day.length > 0 && (
+                <button onClick={() => setShowDays(s => !s)} className="text-xs text-red-600 hover:underline">{showDays ? 'Hide per day' : 'Per day'}</button>
+              )}
+            </div>
+          )}
+          {data && showDays && (
+            <div className="px-5 py-3 border-b border-gray-100 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-x-4 gap-y-1 text-xs">
+              {data.per_day.map(d => <div key={d.day} className="flex justify-between gap-2"><span className="text-gray-500">{d.day}</span><span className="font-medium text-gray-900">{d.n}</span></div>)}
+            </div>
+          )}
+          {data && !videoId && data.per_video.length > 1 && (
+            <div className="px-5 py-3 border-b border-gray-100 flex flex-wrap gap-1.5">
+              {data.per_video.map(v => (
+                <button key={v.video_id} onClick={() => onVideoId(v.video_id)} className="text-xs border border-gray-200 rounded-full px-2.5 py-0.5 hover:bg-gray-50 text-gray-700" title="Filter to this video">
+                  {v.title} <span className="font-semibold">{v.n}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!data ? (
+            <div className="p-6 text-sm text-gray-400 text-center">{loading ? 'Loading…' : ''}</div>
+          ) : data.views.length === 0 ? (
+            <div className="p-6 text-sm text-gray-400 text-center">No views in this period</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-xs text-gray-500">
+                  <tr><th className="text-left px-5 py-2">When</th>{!videoId && <th className="text-left px-2 py-2">Video</th>}<th className="text-left px-2 py-2">IP</th><th className="text-left px-2 py-2">Via</th><th className="text-left px-2 py-2">Device</th></tr>
+                </thead>
+                <tbody>
+                  {data.views.map((r, i) => (
+                    <tr key={i} className="border-t border-gray-100">
+                      <td className="px-5 py-2 whitespace-nowrap">{fmtDate(r.created_at)}</td>
+                      {!videoId && <td className="px-2 py-2 max-w-[220px] truncate" title={r.title}>{r.title}</td>}
+                      <td className="px-2 py-2 font-mono text-xs whitespace-nowrap">{r.ip || '—'}</td>
+                      <td className="px-2 py-2 text-xs whitespace-nowrap">{r.extension_id === 'mobile' ? <span className="text-gray-700">Mobile</span> : r.extension_id ? <span className="font-mono" title={r.extension_id}>ext {r.extension_id.slice(0, 8)}…</span> : '—'}</td>
+                      <td className="px-2 py-2 text-xs text-gray-600 whitespace-nowrap" title={r.user_agent || ''}>{describeUA(r.user_agent)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {data.views.length < data.total && (
+                <div className="p-3 text-center border-t border-gray-100">
+                  <button onClick={() => fetchViews(data.views.length)} disabled={loading} className="text-xs border border-gray-200 rounded px-3 py-1 hover:bg-gray-50 disabled:opacity-50">
+                    {loading ? 'Loading…' : `Load more (${data.total - data.views.length} more)`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
