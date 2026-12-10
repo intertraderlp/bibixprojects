@@ -23,6 +23,13 @@ git reset -q --hard FETCH_HEAD || { say "FAIL: git reset"; exit 1; }
 say "code ($BRANCH): $BEFORE -> $(git rev-parse --short HEAD) ($(git log -1 --format=%s | cut -c1-70))"
 [ -f "$ROOT/videovue-proxy/site/index.html" ] || { say "FAIL: videovue-proxy/site missing after reset"; exit 1; }
 
+# 1b. Backend dependencies (sharp for photo sets, geoip-country for banner targeting, …)
+if command -v npm >/dev/null 2>&1; then
+  (cd "$ROOT/backend" && npm install --omit=dev --no-audit --no-fund --loglevel=error >/dev/null 2>&1) && say "backend npm install OK" || say "WARNING: backend npm install failed — run it by hand: cd ~/bibixprojects/backend && npm install"
+else
+  say "WARNING: npm not on PATH — run: cd ~/bibixprojects/backend && npm install"
+fi
+
 # 2. Restart the videovue.net app (Passenger; stateless, safe to restart)
 if command -v cloudlinux-selector >/dev/null 2>&1; then
   cloudlinux-selector restart --json --interpreter nodejs --domain videovue.net --app-root bibixprojects/videovue-proxy >/dev/null 2>&1 \

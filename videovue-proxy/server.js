@@ -185,6 +185,8 @@ const server = http.createServer((req, res) => {
   headers.host = TARGET_HOST;                       // route to the Bibix vhost
   headers['x-forwarded-host'] = req.headers.host || 'videovue.net';
   headers['x-forwarded-proto'] = 'https';
+  // Keep the viewer's IP first in X-Forwarded-For (view log, banner country targeting).
+  headers['x-forwarded-for'] = [req.headers['x-forwarded-for'], req.socket && req.socket.remoteAddress].filter(Boolean).join(', ');
   // (Origin / Authorization / Range are passed through unchanged.)
 
   const up = https.request(

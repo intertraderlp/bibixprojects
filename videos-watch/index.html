@@ -60,6 +60,11 @@
   .error { color:#ff6b81; font-size:14px; margin-top:10px; }
   .hidden { display:none !important; }
   .thumb { position:absolute; inset:0; background:center/contain no-repeat; opacity:.6; }
+  /* Banner slot under the player (admin-chosen banners, rotating). */
+  .adslot { margin:18px auto 0; text-align:center; }
+  .adslot .adtag { font-size:10px; letter-spacing:.6px; text-transform:uppercase; color:#6a7183; margin-bottom:5px; }
+  .adslot a, .adslot span.noclick { display:inline-block; line-height:0; }
+  .adslot img { max-width:100%; height:auto; border-radius:8px; }
   /* ── Age gate (videovue.net only) ── opaque full-screen cover shown before anything plays. */
   .agegate { position:fixed; inset:0; z-index:9999; background:#0b0d13; display:grid; place-items:center; padding:24px; }
   html.age-ok .agegate { display:none; }
@@ -120,6 +125,10 @@
     </div>
   </div>
   <div id="err" class="error"></div>
+  <div id="adSlot" class="adslot hidden">
+    <div class="adtag">Sponsored</div>
+    <a id="adLink" href="#" target="_blank" rel="noopener nofollow sponsored"><img id="adImg" alt="" /></a>
+  </div>
 </main>
 <script src="/watch-assets/hls.min.js"></script>
 <script>
@@ -292,6 +301,39 @@
   window.addEventListener('resize', fitStage);
 
   document.addEventListener('contextmenu', e => { if (e.target.closest('.stage')) e.preventDefault(); });
+
+  // ── Banners under the player ───────────────────────────────────────────────
+  // The server picks the banners for this viewer (device width, browser
+  // language, IP country; see backend videoBanners.js) and they rotate in the
+  // slot. One view is counted per banner per page load; clicks are counted on
+  // the link. ?lang=xx&country=XX on the page URL override the detection, for
+  // the admin's own checks.
+  (function banners() {
+    const qs = new URLSearchParams(location.search);
+    const params = new URLSearchParams({ device: window.innerWidth < 728 ? 'mobile' : 'desktop' });
+    for (const k of ['lang', 'country']) if (qs.get(k)) params.set(k, qs.get(k));
+    fetch(`/api/videos/watch/${share}/banners?` + params).then(r => r.ok ? r.json() : null).then(d => {
+      const list = d && d.banners || [];
+      if (!list.length) return;
+      const slot = $('adSlot'), link = $('adLink'), img = $('adImg');
+      const seen = new Set();
+      let i = 0;
+      function hit(id, type) {
+        try { fetch(`/api/videos/watch/${share}/banners/${id}/hit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type }), keepalive: true }).catch(() => {}); } catch {}
+      }
+      function show(k) {
+        const b = list[k];
+        img.src = b.url; img.alt = b.name || ''; if (b.w && b.h) { img.width = b.w; img.height = b.h; }
+        if (b.link) { link.href = b.link; link.style.pointerEvents = ''; } else { link.removeAttribute('href'); link.style.pointerEvents = 'none'; }
+        link.dataset.id = b.id;
+        if (!seen.has(b.id)) { seen.add(b.id); hit(b.id, 'view'); }
+      }
+      link.addEventListener('click', () => { if (link.dataset.id && link.href) hit(link.dataset.id, 'click'); });
+      show(0);
+      slot.classList.remove('hidden');
+      if (list.length > 1) setInterval(() => { if (document.hidden) return; i = (i + 1) % list.length; show(i); }, Math.max(3, d.rotate || 8) * 1000);
+    }).catch(() => {});
+  })();
 
   // ── Age gate ── on videovue.net, require an 18+ confirmation before anything
   // loads. The admin domain (bibix) and anyone who already confirmed skip it (the

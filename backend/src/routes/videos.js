@@ -36,6 +36,7 @@ const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db/database');
 const { authenticate, requireAdmin, JWT_SECRET } = require('../middleware/auth');
+const banners = require('./videoBanners');
 
 const router = express.Router();
 
@@ -104,6 +105,9 @@ try { db.exec('ALTER TABLE videos ADD COLUMN extension_id TEXT'); } catch {}
 // 'video' (uploaded file) or 'photos' (slideshow rendered from a photo set).
 try { db.exec("ALTER TABLE videos ADD COLUMN kind TEXT NOT NULL DEFAULT 'video'"); } catch {}
 try { db.exec('ALTER TABLE videos ADD COLUMN photo_count INTEGER'); } catch {}
+// Free-text category (e.g. the model's name) and the video's language (ISO 639-1, default English).
+try { db.exec('ALTER TABLE videos ADD COLUMN category TEXT'); } catch {}
+try { db.exec("ALTER TABLE videos ADD COLUMN lang TEXT NOT NULL DEFAULT 'en'"); } catch {}
 
 // Older rows without a share link get one.
 for (const row of db.prepare('SELECT id FROM videos WHERE share_token IS NULL').all()) {
@@ -124,6 +128,11 @@ function validExtensionId(raw) {
 }
 
 function newShareToken() { return crypto.randomBytes(18).toString('base64url'); }
+function cleanCategory(v) { return String(v == null ? '' : v).trim().slice(0, 120) || null; }
+function cleanVideoLang(v) { const s = String(v == null ? '' : v).trim().toLowerCase(); return /^[a-z]{2,3}$/.test(s) ? s : 'en'; }
+function categoryList() {
+  return db.prepare("SELECT DISTINCT category FROM videos WHERE category IS NOT NULL AND category <> '' ORDER BY category COLLATE NOCASE").all().map(r => r.category);
+}
 // Links are built from the host the admin is using (behind LiteSpeed the host header is preserved).
 // Base URL for VideoVue links. Set VIDEOVUE_PUBLIC_URL (e.g. https://videovue.net)
 // to hand out share links on a dedicated domain — that domain must point to THIS
@@ -418,7 +427,8 @@ function requirePlayToken(req, res, next) {
 function adminRow(req, v) {
   const views = db.prepare('SELECT COUNT(*) AS n FROM video_plays WHERE video_id = ?').get(v.id).n;
   const extension = extensionFor(v);
-  return { id: v.id, title: v.title, description: v.description, duration: v.duration, size: v.size, status: v.status, error: v.error, created_at: v.created_at, original_name: v.original_name, enabled: !!v.enabled, share_url: shareUrl(req, v), views, extension_id: v.extension_id || null, extension, kind: v.kind || 'video', photo_count: v.photo_count || null };
+  return { id: v.id, title: v.title, description: v.description, duration: v.duration, size: v.size, status: v.status, error: v.error, created_at: v.created_at, original_name: v.original_name, enabled: !!v.enabled, share_url: shareUrl(req, v), views, extension_id: v.extension_id || null, extension, kind: v.kind || 'video', photo_count: v.photo_count || null,
+    category: v.category || null, lang: v.lang || 'en', banner_refs: banners.refsFor(v.id) };
 }
 
 // ── Routes: public, used by the /watch page (no login) ─────────────────────────
@@ -441,6 +451,18 @@ router.get('/watch/:share/thumb.jpg', (req, res) => {
   if (!fs.existsSync(p)) return res.status(404).end();
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.sendFile(p);
+});
+
+// Banners under the player: which to show this viewer, and view/click counting.
+router.get('/watch/:share/banners', (req, res) => {
+  const v = findByShare(req.params.share);
+  if (!v || !v.enabled) return res.status(404).json({ error: 'This video link is not valid' });
+  banners.watchBanners(req, res, v);
+});
+router.post('/watch/:share/banners/:id/hit', (req, res) => {
+  const v = findByShare(req.params.share);
+  if (!v || !v.enabled) return res.status(404).json({ error: 'This video link is not valid' });
+  banners.hitBanner(req, res, v);
 });
 
 // POST /api/videos/watch/:share/play-token — issues a short-lived play token.
@@ -466,7 +488,7 @@ router.post('/watch/:share/play-token', requirePlaybackAllowed, (req, res) => {
 // ── Routes: admin library (Videos page in Bibix) ───────────────────────────────
 router.get('/', authenticate, requireVideoVue, (req, res) => {
   const rows = db.prepare('SELECT * FROM videos ORDER BY created_at DESC').all();
-  res.json({ videos: rows.map(v => adminRow(req, v)), ffmpeg: !!FFMPEG, sharp: !!sharp });
+  res.json({ videos: rows.map(v => adminRow(req, v)), ffmpeg: !!FFMPEG, sharp: !!sharp, categories: categoryList() });
 });
 
 // POST /api/videos — admin upload (multipart field "file", optional title/description)
@@ -478,8 +500,8 @@ router.post('/', authenticate, requireVideoVue, (req, res) => {
     const id = uuidv4();
     const title = (req.body.title || '').trim() || path.basename(req.file.originalname, path.extname(req.file.originalname));
     const extensionId = validExtensionId(req.body.extension_id);
-    db.prepare('INSERT INTO videos (id, title, description, original_name, size, status, uploaded_by, share_token, extension_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, title, (req.body.description || '').trim() || null, req.file.originalname, req.file.size, 'processing', req.user.id, newShareToken(), extensionId);
+    db.prepare('INSERT INTO videos (id, title, description, original_name, size, status, uploaded_by, share_token, extension_id, category, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, title, (req.body.description || '').trim() || null, req.file.originalname, req.file.size, 'processing', req.user.id, newShareToken(), extensionId, cleanCategory(req.body.category), cleanVideoLang(req.body.lang));
     fs.mkdirSync(videoDir(id), { recursive: true });
     setImmediate(() => { try { transcode(id, req.file.path); } catch (e) { db.prepare("UPDATE videos SET status='error', error=? WHERE id=?").run(e.message, id); } });
     res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(id)));
@@ -505,8 +527,8 @@ router.post('/photos', authenticate, requireVideoVue, (req, res) => {
     const title = (req.body.title || '').trim() || `${files.length} photo${files.length === 1 ? '' : 's'}`;
     const extensionId = validExtensionId(req.body.extension_id);
     const size = files.reduce((n, f) => n + (f.size || 0), 0);
-    db.prepare('INSERT INTO videos (id, title, description, original_name, size, status, uploaded_by, share_token, extension_id, kind, photo_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, title, (req.body.description || '').trim() || null, `${files.length} photo${files.length === 1 ? '' : 's'}`, size, 'processing', req.user.id, newShareToken(), extensionId, 'photos', files.length);
+    db.prepare('INSERT INTO videos (id, title, description, original_name, size, status, uploaded_by, share_token, extension_id, kind, photo_count, category, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, title, (req.body.description || '').trim() || null, `${files.length} photo${files.length === 1 ? '' : 's'}`, size, 'processing', req.user.id, newShareToken(), extensionId, 'photos', files.length, cleanCategory(req.body.category), cleanVideoLang(req.body.lang));
     fs.mkdirSync(videoDir(id), { recursive: true });
     setImmediate(() => { buildSlideshow(id, files, opts); });
     res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(id)));
@@ -576,9 +598,24 @@ router.delete('/ext/:id', authenticate, requireVideoVue, (req, res) => {
   res.json({ success: true });
 });
 
+// ── Routes: banners (admin) — see videoBanners.js. Before '/:id'. ──────────────
+router.use('/banners', banners.adminRouter(requireVideoVue));
+
 router.get('/:id', authenticate, requireVideoVue, (req, res) => {
   const v = db.prepare('SELECT * FROM videos WHERE id = ?').get(req.params.id);
   if (!v) return res.status(404).json({ error: 'Not found' });
+  res.json(adminRow(req, v));
+});
+
+// Which banners / sets this video shows (empty = the default assignment).
+router.get('/:id/banners', authenticate, requireVideoVue, (req, res) => {
+  if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
+  res.json({ refs: banners.refsFor(req.params.id) });
+});
+router.put('/:id/banners', authenticate, requireVideoVue, (req, res) => {
+  const v = db.prepare('SELECT * FROM videos WHERE id = ?').get(req.params.id);
+  if (!v) return res.status(404).json({ error: 'Not found' });
+  banners.saveRefs(v.id, banners.cleanRefs(req.body && req.body.refs));
   res.json(adminRow(req, v));
 });
 
@@ -598,7 +635,9 @@ router.put('/:id', authenticate, requireVideoVue, (req, res) => {
   const enabled = req.body.enabled === undefined ? v.enabled : (req.body.enabled ? 1 : 0);
   // extension_id: omitted → unchanged; '' or unknown → cleared (fallback install page).
   const extension_id = req.body.extension_id === undefined ? (v.extension_id || null) : validExtensionId(req.body.extension_id);
-  db.prepare('UPDATE videos SET title = ?, description = ?, enabled = ?, extension_id = ? WHERE id = ?').run(title, description, enabled, extension_id, v.id);
+  const category = req.body.category === undefined ? (v.category || null) : cleanCategory(req.body.category);
+  const lang = req.body.lang === undefined ? (v.lang || 'en') : cleanVideoLang(req.body.lang);
+  db.prepare('UPDATE videos SET title = ?, description = ?, enabled = ?, extension_id = ?, category = ?, lang = ? WHERE id = ?').run(title, description, enabled, extension_id, category, lang, v.id);
   res.json(adminRow(req, db.prepare('SELECT * FROM videos WHERE id = ?').get(v.id)));
 });
 
@@ -606,6 +645,7 @@ router.delete('/:id', authenticate, requireVideoVue, (req, res) => {
   const v = db.prepare('SELECT * FROM videos WHERE id = ?').get(req.params.id);
   if (!v) return res.status(404).json({ error: 'Not found' });
   db.prepare('DELETE FROM video_plays WHERE video_id = ?').run(v.id);
+  db.prepare('DELETE FROM video_banner_refs WHERE video_id = ?').run(v.id);
   db.prepare('DELETE FROM videos WHERE id = ?').run(v.id);
   try { fs.rmSync(videoDir(v.id), { recursive: true, force: true }); } catch {}
   res.json({ success: true });
