@@ -163,7 +163,8 @@
   function fail(title, msg) { $('failTitle').textContent = title; $('failMsg').textContent = msg || ''; showBox('fail'); }
 
   // ── Metadata (public) ───────────────────────────────────────────────────────
-  fetch(`/api/videos/watch/${share}`).then(async r => {
+  // start() waits for this so it knows which extension the video needs.
+  const metaReady = fetch(`/api/videos/watch/${share}`).then(async r => {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { fail('This link is not valid', d.error || 'Ask the person who sent it for a new link.'); return; }
     document.title = d.title + ' · VideoVue';
@@ -203,18 +204,46 @@
     else p.reject(Object.assign(new Error(e.data.error || 'Error'), { code: e.data.code }));
   });
 
+  async function fetchToken(body) {
+    const r = await fetch(`/api/videos/watch/${share}/play-token`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(d.error || ('HTTP ' + r.status)), { code: d.code });
+    return d;
+  }
+  // Third-party extensions (e.g. Engine Switch) expose a web-accessible image;
+  // if chrome-extension://<id>/<file> loads, the extension is installed. 2 s cap.
+  function probeExtension(detect) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      const timer = setTimeout(() => resolve(false), 2000);
+      img.onload = () => { clearTimeout(timer); resolve(true); };
+      img.onerror = () => { clearTimeout(timer); resolve(false); };
+      img.src = 'chrome-extension://' + detect;
+    });
+  }
   // Unified token source: mobile fetches directly (no extension needed); desktop
-  // asks the extension via postMessage.
+  // asks the VideoVue extension via postMessage and, when the video's extension
+  // has a detection image, probes for it at the same time — the first to
+  // succeed wins and token refreshes keep using that path.
+  let via = null; // 'extension' | 'detected'
   async function requestToken(refresh) {
-    if (IS_MOBILE) {
-      const r = await fetch(`/api/videos/watch/${share}/play-token`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh: !!refresh }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw Object.assign(new Error(d.error || ('HTTP ' + r.status)), { code: d.code });
-      return d;
+    if (IS_MOBILE) return fetchToken({ refresh: !!refresh });
+    if (via === 'detected') return fetchToken({ refresh: !!refresh, detected: ext.detect });
+    if (via === 'extension' || !ext.detect) { const d = await askExtension(refresh); via = 'extension'; return d; }
+    const tasks = [
+      askExtension(refresh).then(d => { via = 'extension'; return d; }),
+      probeExtension(ext.detect).then(ok => {
+        if (!ok) throw new Error('NO_EXTENSION');
+        return fetchToken({ refresh: !!refresh, detected: ext.detect }).then(d => { via = 'detected'; return d; });
+      }),
+    ];
+    try { return await Promise.any(tasks); }
+    catch (agg) {
+      const errs = agg.errors || [agg];
+      throw errs.find(e => e.message !== 'NO_EXTENSION') || errs[0];
     }
-    return askExtension(refresh);
   }
   function revealVideo() {
     $('overlay').classList.add('hidden'); $('thumb').classList.add('hidden'); $('installLink').classList.add('hidden');
@@ -223,10 +252,11 @@
 
   async function start() {
     showBox('checking');
+    await metaReady.catch(() => {});
     let info;
     try { info = await requestToken(false); }
     catch (e) {
-      if (!IS_MOBILE && e.message === 'NO_EXTENSION') return showBox('install');
+      if (!IS_MOBILE && (e.message === 'NO_EXTENSION' || e.code === 'EXTENSION_REQUIRED')) return showBox('install');
       if (e.code === 'EXTENSION_NOT_ALLOWED') return fail('Extension not allowed', 'This copy of the extension is not allowed by the server. Install the official VideoVue extension.');
       return fail('Can’t play this video', e.message || 'Please try again.');
     }

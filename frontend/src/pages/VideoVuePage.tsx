@@ -37,7 +37,7 @@ interface BannerRef { kind: 'banner' | 'set'; ref: string }
 interface BannersData { banners: BannerRow[]; sets: string[]; settings: { default_lang: string; rotate_sec: number }; geoip: boolean; default_refs: BannerRef[]; max_mb: number }
 interface ViewRow { created_at: string; video_id: string; title: string; extension_id: string | null; ip: string | null; user_agent: string | null }
 interface ViewsData { views: ViewRow[]; total: number; unique_ips: number; per_video: { video_id: string; title: string; n: number }[]; per_day: { day: string; n: number }[]; limit: number; offset: number }
-interface ExtDef { id: string; name: string; url: string; created_at?: string }
+interface ExtDef { id: string; name: string; url: string; detect?: string | null; created_at?: string }
 
 function fmtSize(b: number | null) {
   if (!b) return '—';
@@ -527,21 +527,23 @@ export default function VideoVuePage() {
 function ExtManager({ exts, onChange }: { exts: ExtDef[]; onChange: () => void }) {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
+  const [detect, setDetect] = useState('');
   const [saving, setSaving] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editUrl, setEditUrl] = useState('');
+  const [editDetect, setEditDetect] = useState('');
 
   const add = async () => {
     if (!name.trim() || !url.trim()) { toast.error('Name and link are required'); return; }
     setSaving(true);
-    try { await api.post('/videos/ext', { name: name.trim(), url: url.trim() }); setName(''); setUrl(''); onChange(); toast.success('Extension added'); }
+    try { await api.post('/videos/ext', { name: name.trim(), url: url.trim(), detect: detect.trim() }); setName(''); setUrl(''); setDetect(''); onChange(); toast.success('Extension added'); }
     catch (e: any) { toast.error(e.response?.data?.error || 'Failed'); }
     finally { setSaving(false); }
   };
   const saveEdit = async () => {
     if (!editId) return;
-    try { await api.put(`/videos/ext/${editId}`, { name: editName.trim(), url: editUrl.trim() }); setEditId(null); onChange(); toast.success('Saved'); }
+    try { await api.put(`/videos/ext/${editId}`, { name: editName.trim(), url: editUrl.trim(), detect: editDetect.trim() }); setEditId(null); onChange(); toast.success('Saved'); }
     catch (e: any) { toast.error(e.response?.data?.error || 'Failed'); }
   };
   const del = async (x: ExtDef) => {
@@ -553,20 +555,26 @@ function ExtManager({ exts, onChange }: { exts: ExtDef[]; onChange: () => void }
     <div className="bg-white rounded-xl border border-gray-200">
       <div className="px-5 py-3 border-b border-gray-200">
         <h2 className="font-semibold text-gray-900 flex items-center gap-2"><Puzzle size={16} /> Player extensions</h2>
-        <p className="text-xs text-gray-500 mt-0.5">The browser extensions a video can require. On the watch page the name is shown and the “Add to Chrome” button points to this link.</p>
+        <p className="text-xs text-gray-500 mt-0.5">The browser extensions a video can require. On the watch page the name is shown and the “Add to Chrome” button points to this link.
+          For a third-party extension that publishes a detection image (e.g. Engine Switch), paste its <code>chrome-extension://…/file.png</code> address: when that image loads on the watch page the video plays.</p>
       </div>
 
       {/* Add form */}
-      <div className="px-5 py-3 border-b border-gray-100 flex flex-col sm:flex-row gap-2">
-        <input value={name} onChange={e => setName(e.target.value)} placeholder="Extension name"
-          className="sm:w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
-        <input value={url} onChange={e => setUrl(e.target.value)} placeholder="https://chrome.google.com/webstore/…"
+      <div className="px-5 py-3 border-b border-gray-100 flex flex-col gap-2">
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input value={name} onChange={e => setName(e.target.value)} placeholder="Extension name"
+            className="sm:w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+          <input value={url} onChange={e => setUrl(e.target.value)} placeholder="https://chrome.google.com/webstore/…"
+            onKeyDown={e => e.key === 'Enter' && add()}
+            className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+          <button onClick={add} disabled={saving}
+            className="flex items-center justify-center gap-1.5 bg-monday-blue hover:bg-blue-600 disabled:opacity-50 text-white rounded-lg px-4 py-2 text-sm font-medium">
+            <Plus size={15} /> Add
+          </button>
+        </div>
+        <input value={detect} onChange={e => setDetect(e.target.value)} placeholder="Detection image (optional): chrome-extension://gljfnjanbnfjclhhpjlpbkghghboolam/es-installed.png"
           onKeyDown={e => e.key === 'Enter' && add()}
-          className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
-        <button onClick={add} disabled={saving}
-          className="flex items-center justify-center gap-1.5 bg-monday-blue hover:bg-blue-600 disabled:opacity-50 text-white rounded-lg px-4 py-2 text-sm font-medium">
-          <Plus size={15} /> Add
-        </button>
+          className="border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono" />
       </div>
 
       {/* List */}
@@ -577,11 +585,14 @@ function ExtManager({ exts, onChange }: { exts: ExtDef[]; onChange: () => void }
           {exts.map(x => (
             <li key={x.id} className="px-5 py-3">
               {editId === x.id ? (
-                <div className="flex flex-col sm:flex-row gap-2 items-stretch">
-                  <input value={editName} onChange={e => setEditName(e.target.value)} className="sm:w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
-                  <input value={editUrl} onChange={e => setEditUrl(e.target.value)} onKeyDown={e => e.key === 'Enter' && saveEdit()} className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
-                  <button onClick={saveEdit} className="flex items-center gap-1 bg-monday-blue text-white rounded-lg px-3 py-2 text-sm"><Check size={14} /> Save</button>
-                  <button onClick={() => setEditId(null)} className="flex items-center gap-1 text-gray-500 hover:bg-gray-100 rounded-lg px-3 py-2 text-sm"><X size={14} /></button>
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-col sm:flex-row gap-2 items-stretch">
+                    <input value={editName} onChange={e => setEditName(e.target.value)} className="sm:w-48 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+                    <input value={editUrl} onChange={e => setEditUrl(e.target.value)} onKeyDown={e => e.key === 'Enter' && saveEdit()} className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+                    <button onClick={saveEdit} className="flex items-center gap-1 bg-monday-blue text-white rounded-lg px-3 py-2 text-sm"><Check size={14} /> Save</button>
+                    <button onClick={() => setEditId(null)} className="flex items-center gap-1 text-gray-500 hover:bg-gray-100 rounded-lg px-3 py-2 text-sm"><X size={14} /></button>
+                  </div>
+                  <input value={editDetect} onChange={e => setEditDetect(e.target.value)} onKeyDown={e => e.key === 'Enter' && saveEdit()} placeholder="Detection image (optional): chrome-extension://<id>/<file>" className="border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono" />
                 </div>
               ) : (
                 <div className="flex items-center gap-3">
@@ -590,8 +601,9 @@ function ExtManager({ exts, onChange }: { exts: ExtDef[]; onChange: () => void }
                     <a href={x.url} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1 max-w-full">
                       <ExternalLink size={11} className="shrink-0" /> <span className="truncate">{x.url}</span>
                     </a>
+                    {x.detect && <div className="text-xs text-gray-500 font-mono truncate" title="Detected on the watch page by loading this image">detect: chrome-extension://{x.detect}</div>}
                   </div>
-                  <button onClick={() => { setEditId(x.id); setEditName(x.name); setEditUrl(x.url); }} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded"><Pencil size={14} /></button>
+                  <button onClick={() => { setEditId(x.id); setEditName(x.name); setEditUrl(x.url); setEditDetect(x.detect ? `chrome-extension://${x.detect}` : ''); }} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded"><Pencil size={14} /></button>
                   <button onClick={() => del(x)} className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded"><Trash2 size={14} /></button>
                 </div>
               )}

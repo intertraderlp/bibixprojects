@@ -102,6 +102,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS videovue_extensions (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 )`);
 try { db.exec('ALTER TABLE videos ADD COLUMN extension_id TEXT'); } catch {}
+// Optional detection for third-party extensions that don't talk to this
+// server (e.g. Engine Switch): "<32-letter chrome extension id>/<file>" of a
+// web-accessible image. The watch page loads chrome-extension://<id>/<file>;
+// if it loads the extension is installed and the page asks for a play token
+// directly. (Client-side gating, like the mobile path — not DRM.)
+try { db.exec('ALTER TABLE videovue_extensions ADD COLUMN detect TEXT'); } catch {}
 // 'video' (uploaded file) or 'photos' (slideshow rendered from a photo set).
 try { db.exec("ALTER TABLE videos ADD COLUMN kind TEXT NOT NULL DEFAULT 'video'"); } catch {}
 try { db.exec('ALTER TABLE videos ADD COLUMN photo_count INTEGER'); } catch {}
@@ -117,7 +123,7 @@ for (const row of db.prepare('SELECT id FROM videos WHERE share_token IS NULL').
 // Look up a video's required extension (null when none assigned or it was deleted).
 function extensionFor(v) {
   if (!v || !v.extension_id) return null;
-  const e = db.prepare('SELECT id, name, url FROM videovue_extensions WHERE id = ?').get(v.extension_id);
+  const e = db.prepare('SELECT id, name, url, detect FROM videovue_extensions WHERE id = ?').get(v.extension_id);
   return e || null;
 }
 // Validate an incoming extension_id: must exist, else null.
@@ -386,6 +392,9 @@ function isMobileUA(ua) {
 // Gate for issuing a play token:
 //   • a chrome-extension:// Origin (the desktop extension) — always allowed
 //   • otherwise a phone/tablet User-Agent — allowed without the extension
+//   • otherwise body.detected = "<id>/<file>" of a catalogue extension with
+//     detection set up (the watch page saw its probe image load) — allowed;
+//     the route then checks it is the extension that video requires
 //   • otherwise (desktop without the extension) — refused
 function requirePlaybackAllowed(req, res, next) {
   const extId = extensionIdFromOrigin(req.headers.origin);
@@ -396,6 +405,11 @@ function requirePlaybackAllowed(req, res, next) {
     req.extensionId = extId; req.playSource = 'extension'; return next();
   }
   if (isMobileUA(req.headers['user-agent'])) { req.extensionId = 'mobile'; req.playSource = 'mobile'; return next(); }
+  const detected = cleanDetect(req.body && req.body.detected);
+  if (detected) {
+    const e = db.prepare('SELECT id FROM videovue_extensions WHERE detect = ?').get(detected);
+    if (e) { req.extensionId = detected.split('/')[0]; req.detectedExtension = e.id; req.playSource = 'detected'; return next(); }
+  }
   // Local dev without an extension: allow when explicitly enabled.
   if (process.env.NODE_ENV !== 'production' && process.env.VIDEO_ALLOW_NO_EXTENSION === '1') { req.extensionId = 'dev'; req.playSource = 'dev'; return next(); }
   return res.status(403).json({ error: 'On desktop this video needs the browser extension. On a phone or tablet it plays without one.', code: 'EXTENSION_REQUIRED' });
@@ -441,7 +455,7 @@ router.get('/watch/:share', (req, res) => {
   const v = findByShare(req.params.share);
   if (!v || !v.enabled) return res.status(404).json({ error: 'This video link is not valid' });
   const e = extensionFor(v);
-  res.json({ title: v.title, description: v.description, duration: v.duration, status: v.status, extension: e ? { name: e.name, url: e.url } : null });
+  res.json({ title: v.title, description: v.description, duration: v.duration, status: v.status, extension: e ? { name: e.name, url: e.url, detect: e.detect || null } : null });
 });
 
 router.get('/watch/:share/thumb.jpg', (req, res) => {
@@ -472,6 +486,10 @@ router.post('/watch/:share/play-token', requirePlaybackAllowed, (req, res) => {
   const v = findByShare(req.params.share);
   if (!v || !v.enabled) return res.status(404).json({ error: 'This video link is not valid' });
   if (v.status !== 'ready') return res.status(409).json({ error: v.status === 'processing' ? 'Video is still processing' : 'Video failed to process' });
+  // A detected third-party extension only unlocks the videos that require it.
+  if (req.playSource === 'detected' && v.extension_id !== req.detectedExtension) {
+    return res.status(403).json({ error: 'This video needs a different extension.', code: 'EXTENSION_REQUIRED' });
+  }
   if (!req.body || !req.body.refresh) {
     db.prepare('INSERT INTO video_plays (video_id, extension_id, ip, user_agent) VALUES (?, ?, ?, ?)')
       .run(v.id, req.extensionId, (req.headers['x-forwarded-for'] || req.ip || '').toString().split(',')[0].trim(), (req.headers['user-agent'] || '').slice(0, 200));
@@ -565,9 +583,16 @@ router.get('/views', authenticate, requireVideoVue, (req, res) => {
 // ── Routes: extension catalogue (admin) — browser extensions a video can require ──
 // Declared before '/:id' so '/ext' isn't captured as a video id.
 router.get('/ext', authenticate, requireVideoVue, (req, res) => {
-  const rows = db.prepare('SELECT id, name, url, created_at FROM videovue_extensions ORDER BY name COLLATE NOCASE ASC').all();
+  const rows = db.prepare('SELECT id, name, url, detect, created_at FROM videovue_extensions ORDER BY name COLLATE NOCASE ASC').all();
   res.json({ extensions: rows });
 });
+// "chrome-extension://<id>/<file>", "<id>/<file>" or "" → "<id>/<file>" | '' | null (invalid).
+function cleanDetect(raw) {
+  let s = String(raw == null ? '' : raw).trim().replace(/^chrome-extension:\/\//i, '');
+  if (!s) return '';
+  const m = /^([a-p]{32})\/([A-Za-z0-9_./-]{1,200})$/.exec(s);
+  return m && !m[2].includes('..') ? `${m[1]}/${m[2]}` : null;
+}
 function cleanExtInput(body) {
   const name = (body && body.name != null ? String(body.name) : '').trim();
   let url = (body && body.url != null ? String(body.url) : '').trim();
@@ -575,21 +600,23 @@ function cleanExtInput(body) {
   if (!url) return { error: 'Link is required' };
   if (name.length > 120 || url.length > 2048) return { error: 'Name or link is too long' };
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-  return { name, url };
+  const detect = cleanDetect(body && body.detect);
+  if (detect === null) return { error: 'Detection image must look like chrome-extension://<32-letter id>/<file>' };
+  return { name, url, detect: detect || null };
 }
 router.post('/ext', authenticate, requireVideoVue, (req, res) => {
   const c = cleanExtInput(req.body);
   if (c.error) return res.status(400).json({ error: c.error });
   const id = uuidv4();
-  db.prepare('INSERT INTO videovue_extensions (id, name, url, created_by) VALUES (?, ?, ?, ?)').run(id, c.name, c.url, req.user.id);
-  res.json(db.prepare('SELECT id, name, url, created_at FROM videovue_extensions WHERE id = ?').get(id));
+  db.prepare('INSERT INTO videovue_extensions (id, name, url, detect, created_by) VALUES (?, ?, ?, ?, ?)').run(id, c.name, c.url, c.detect, req.user.id);
+  res.json(db.prepare('SELECT id, name, url, detect, created_at FROM videovue_extensions WHERE id = ?').get(id));
 });
 router.put('/ext/:id', authenticate, requireVideoVue, (req, res) => {
   if (!db.prepare('SELECT id FROM videovue_extensions WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
   const c = cleanExtInput(req.body);
   if (c.error) return res.status(400).json({ error: c.error });
-  db.prepare('UPDATE videovue_extensions SET name = ?, url = ? WHERE id = ?').run(c.name, c.url, req.params.id);
-  res.json(db.prepare('SELECT id, name, url, created_at FROM videovue_extensions WHERE id = ?').get(req.params.id));
+  db.prepare('UPDATE videovue_extensions SET name = ?, url = ?, detect = ? WHERE id = ?').run(c.name, c.url, c.detect, req.params.id);
+  res.json(db.prepare('SELECT id, name, url, detect, created_at FROM videovue_extensions WHERE id = ?').get(req.params.id));
 });
 router.delete('/ext/:id', authenticate, requireVideoVue, (req, res) => {
   if (!db.prepare('SELECT id FROM videovue_extensions WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
