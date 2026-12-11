@@ -30,13 +30,16 @@ else
   say "WARNING: npm not on PATH — run: cd ~/bibixprojects/backend && npm install"
 fi
 
-# 2. Restart the videovue.net app (Passenger; stateless, safe to restart)
+# 2. Restart the videovue.net app (stateless, safe to restart). On this LiteSpeed
+#    host `cloudlinux-selector restart` reports success without replacing the
+#    running lsnode worker, so kill the worker outright (as for Bibix below);
+#    LiteSpeed starts a fresh one on the next request.
+PPIDS=$(pgrep -f "bibixprojects/videovue-proxy" || true)
+if [ -n "$PPIDS" ]; then kill -9 $PPIDS 2>/dev/null || true; say "videovue.net worker killed: $(echo $PPIDS | tr '\n' ' ')"; else say "videovue.net: no worker running (starts on first request)"; fi
 if command -v cloudlinux-selector >/dev/null 2>&1; then
-  cloudlinux-selector restart --json --interpreter nodejs --domain videovue.net --app-root bibixprojects/videovue-proxy >/dev/null 2>&1 \
-    && say "videovue.net app restarted" || say "WARNING: cloudlinux-selector restart failed — restart it from cPanel > Setup Node.js App"
-else
-  mkdir -p "$ROOT/videovue-proxy/tmp" && touch "$ROOT/videovue-proxy/tmp/restart.txt" && say "videovue.net app: touched tmp/restart.txt"
+  cloudlinux-selector restart --json --interpreter nodejs --domain videovue.net --app-root bibixprojects/videovue-proxy >/dev/null 2>&1 || true
 fi
+mkdir -p "$ROOT/videovue-proxy/tmp" && touch "$ROOT/videovue-proxy/tmp/restart.txt"
 
 # 3. Restart Bibix (serves the watch page) — single-instance kill, as prod-deploy.sh does
 PIDS=$(pgrep -f "lsnode:$HOME/bibixprojects/backend" || true)
@@ -57,7 +60,7 @@ say "content policy:  HTTP $(code https://videovue.net/content-policy)  (200 exp
 say "sitemap:         HTTP $(code https://videovue.net/sitemap.xml)  (200 expected)"
 say "spanish home:    HTTP $(code https://videovue.net/es/)  (200 expected)"
 say "arabic faq:      HTTP $(code https://videovue.net/ar/faq)  (200 expected)"
-say "ads.txt:         HTTP $(code https://videovue.net/ads.txt)  (200 once ADSENSE_CLIENT is set, else 404)"
+say "ads.txt:         HTTP $(code https://videovue.net/ads.txt)  (200 expected — 404 means the OLD proxy worker is still running)"
 say "watch page:      HTTP $(code https://videovue.net/watch/test-link-check)  (404 expected; proves the proxy still forwards)"
 curl -s -H 'Cache-Control: no-cache' --max-time 10 https://videovue.net/ 2>/dev/null | grep -q 'For adult creators' && say "home page content OK" || say "WARNING: home page does not look like the new site (old app still running? hard-refresh / check .htaccess)"
 say "done"
