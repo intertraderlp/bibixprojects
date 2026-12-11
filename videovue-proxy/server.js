@@ -26,8 +26,9 @@
 // checks before issuing a play token.
 //
 // Google AdSense: set ADSENSE_CLIENT=ca-pub-XXXXXXXXXXXXXXXX in the app's
-// environment and every site page gets the AdSense loader + verification meta
-// tag injected into <head>, and /ads.txt is served. Ads are NEVER injected into
+// environment (or commit site/ads.txt with the "google.com, pub-…" line) and
+// every site page gets the AdSense loader + verification meta tag injected
+// into <head>, and /ads.txt is served. Ads are NEVER injected into
 // watch pages (adult content) — only into the marketing pages under ./site.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -41,10 +42,19 @@ const TARGET_PORT = Number(process.env.VIDEOVUE_TARGET_PORT || 443);
 const PORT = process.env.PORT || 3002;
 const BIBIX_BASE = `https://${TARGET_HOST}`;
 
-// Google AdSense publisher id, e.g. "ca-pub-1234567890123456". Empty = off.
-const ADSENSE_CLIENT = (process.env.ADSENSE_CLIENT || '').trim();
-
 const SITE_DIR = path.join(__dirname, 'site');
+
+// Google AdSense publisher id, e.g. "ca-pub-1234567890123456". Empty = off.
+// Comes from the ADSENSE_CLIENT env var, or — so a plain git deploy can turn
+// it on without touching the cPanel app settings — from the "pub-…" id in a
+// committed site/ads.txt. The served /ads.txt is always generated from this id.
+const ADSENSE_CLIENT = (process.env.ADSENSE_CLIENT || '').trim() || adsenseClientFromFile();
+function adsenseClientFromFile() {
+  try {
+    const m = /\bgoogle\.com\s*,\s*(?:ca-)?(pub-\d{6,20})\s*,/i.exec(fs.readFileSync(path.join(SITE_DIR, 'ads.txt'), 'utf8'));
+    return m ? 'ca-' + m[1] : '';
+  } catch { return ''; }
+}
 
 // Only these path prefixes are proxied to Bibix. Anything else is served from
 // ./site, so the domain never exposes Bibix/login.
@@ -185,6 +195,8 @@ const server = http.createServer((req, res) => {
   headers.host = TARGET_HOST;                       // route to the Bibix vhost
   headers['x-forwarded-host'] = req.headers.host || 'videovue.net';
   headers['x-forwarded-proto'] = 'https';
+  // Keep the viewer's IP first in X-Forwarded-For (view log, banner country targeting).
+  headers['x-forwarded-for'] = [req.headers['x-forwarded-for'], req.socket && req.socket.remoteAddress].filter(Boolean).join(', ');
   // (Origin / Authorization / Range are passed through unchanged.)
 
   const up = https.request(

@@ -198,6 +198,30 @@ app.use('/watch-assets', express.static(VIDEOS_WATCH_DIR, { maxAge: '1d' }));
 // protected watch page, which only plays with the extension installed.
 let WATCH_HTML = '';
 try { WATCH_HTML = fs.readFileSync(path.join(VIDEOS_WATCH_DIR, 'index.html'), 'utf8'); } catch { /* read lazily per request below */ }
+// JPEG pixel size from the SOF marker (no image library needed), cached by file mtime.
+const JPEG_DIMS = new Map();
+function jpegDims(file) {
+  try {
+    const mtime = fs.statSync(file).mtimeMs;
+    const hit = JPEG_DIMS.get(file);
+    if (hit && hit.mtime === mtime) return hit.dims;
+    const buf = fs.readFileSync(file);
+    let dims = null;
+    for (let i = 2; i + 9 < buf.length;) {
+      if (buf[i] !== 0xFF) { i++; continue; }
+      const marker = buf[i + 1];
+      if (marker === 0xD8 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { i += 2; continue; }
+      const len = buf.readUInt16BE(i + 2);
+      if ((marker >= 0xC0 && marker <= 0xCF) && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+        dims = { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+        break;
+      }
+      i += 2 + len;
+    }
+    JPEG_DIMS.set(file, { mtime, dims });
+    return dims;
+  } catch { return null; }
+}
 function ogEscape(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -232,14 +256,20 @@ app.get('/watch/:share', (req, res) => {
           `<meta name="twitter:description" content="${ogEscape(desc)}" />`,
         ];
         // Only advertise a preview image once the thumbnail has been generated.
-        if (fs.existsSync(path.join(VIDEOS_DATA_DIR, v.id, 'thumb.jpg'))) {
+        const thumbPath = path.join(VIDEOS_DATA_DIR, v.id, 'thumb.jpg');
+        if (fs.existsSync(thumbPath)) {
           const imgUrl = `${base}/api/videos/watch/${v.share_token}/thumb.jpg`;
           tags.push(
             `<meta property="og:image" content="${ogEscape(imgUrl)}" />`,
             `<meta property="og:image:secure_url" content="${ogEscape(imgUrl)}" />`,
+            `<meta property="og:image:type" content="image/jpeg" />`,
             `<meta property="og:image:alt" content="${ogEscape(title)}" />`,
             `<meta name="twitter:image" content="${ogEscape(imgUrl)}" />`,
           );
+          // Width/height let Facebook, WhatsApp and Telegram draw the card
+          // before downloading the image. Read once per thumbnail file.
+          const dims = jpegDims(thumbPath);
+          if (dims) tags.push(`<meta property="og:image:width" content="${dims.w}" />`, `<meta property="og:image:height" content="${dims.h}" />`);
         }
         html = html.replace('</head>', tags.join('\n') + '\n</head>');
       }

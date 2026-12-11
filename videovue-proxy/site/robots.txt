@@ -1,6 +1,33 @@
+# Search engines: index the site, not the private watch pages.
 User-agent: *
 Allow: /
 Disallow: /watch/
+Disallow: /watch-assets/
+Disallow: /api/
+
+# Link-preview fetchers (chat apps and social networks) may read a watch page
+# and its thumbnail so a shared link unfurls into a card. They do not index.
+# Signal and some others identify as WhatsApp; iMessage as facebookexternalhit.
+User-agent: facebookexternalhit
+User-agent: Facebot
+User-agent: meta-externalagent
+User-agent: WhatsApp
+User-agent: Twitterbot
+User-agent: TelegramBot
+User-agent: LinkedInBot
+User-agent: Slackbot
+User-agent: Slackbot-LinkExpanding
+User-agent: Discordbot
+User-agent: Viber
+User-agent: SkypeUriPreview
+User-agent: Snapchat
+User-agent: Pinterestbot
+User-agent: redditbot
+User-agent: Applebot
+User-agent: Embedly
+User-agent: Iframely
+Allow: /watch/
+Allow: /api/videos/watch/
 Disallow: /watch-assets/
 Disallow: /api/
 
