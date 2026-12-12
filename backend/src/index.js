@@ -78,6 +78,9 @@ app.use('/api/outreach',       require('./routes/outreach'));
 app.use('/api/ai',             require('./routes/ai'));
 app.use('/api/scraper',        require('./routes/scraper'));
 app.use('/api/videos',         require('./routes/videos'));
+const tempmailRouter = require('./routes/tempmail');
+app.use('/api/tempmail',       tempmailRouter);
+try { tempmailRouter.boot(); } catch (e) { console.warn('[tempmail] boot failed:', e.message); }
 const chatsRouter = require('./routes/chats');
 app.use('/api/chats',          chatsRouter);
 try { chatsRouter.boot(); } catch (e) { console.warn('[chats] boot failed:', e.message); }

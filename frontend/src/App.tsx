@@ -27,6 +27,7 @@ import BackupsPage from './pages/BackupsPage';
 import MobileBatches from './pages/MobileBatches';
 import ExtensionsPage from './pages/ExtensionsPage';
 import VideoVuePage from './pages/VideoVuePage';
+import TempMailPage from './pages/TempMailPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuthStore();
@@ -83,6 +84,7 @@ export default function App() {
         <Route path="settings" element={<SettingsPage />} />
         <Route path="admin" element={<AdminPage />} />
         <Route path="videovue" element={<ModuleRoute module="videovue"><VideoVuePage /></ModuleRoute>} />
+        <Route path="tempmail" element={<ModuleRoute module="tempmail"><TempMailPage /></ModuleRoute>} />
       </Route>
     </Routes>
   );

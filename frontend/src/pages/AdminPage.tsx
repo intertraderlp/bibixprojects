@@ -28,11 +28,12 @@ const MODULES: { id: AppModule; label: string; description: string; emoji: strin
   { id: 'extensions', label: 'Extensions Download',   description: 'Download & install browser extensions', emoji: '🧩' },
   { id: 'chats',      label: 'Chats',                description: 'WhatsApp & Telegram with AI translation (PWA)', emoji: '💬' },
   { id: 'videovue',   label: 'VideoVue',             description: 'Upload & manage protected videos (off unless granted)', emoji: '🎬' },
+  { id: 'tempmail',   label: 'Temp Mail',            description: 'Disposable inboxes on our domain (off unless granted)', emoji: '📬' },
 ];
 
 // Opt-in modules: OFF for non-admins unless granted (true). Everything else is
 // opt-out (absent = allowed), so keep this set tiny and explicit.
-const OPT_IN_MODULES = new Set<string>(['videovue']);
+const OPT_IN_MODULES = new Set<string>(['videovue', 'tempmail']);
 
 // Sub-modules nested under "marketing" → toggleable when marketing is on.
 const MARKETING_CHILDREN: { key: string; label: string; description: string; emoji: string }[] = [
