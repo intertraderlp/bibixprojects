@@ -132,6 +132,9 @@ async function pollOnce() {
       auth: { user: cfg.imap_user, pass: cfg.imap_pass },
       logger: false, tls: { rejectUnauthorized: false },
     });
+    // ImapFlow emits 'error' on connection trouble; with no listener Node
+    // treats it as an uncaught exception and the whole app process dies.
+    client.on('error', (e) => { state.lastError = e?.message || String(e); console.warn('[tempmail] imap error:', state.lastError); });
     let imported = 0;
     try {
       await client.connect();
@@ -249,6 +252,7 @@ async function testConnection(overrides = {}) {
     secure: cfg.imap_secure === true || cfg.imap_secure === '1' || cfg.imap_secure === 'true',
     auth: { user: cfg.imap_user, pass: cfg.imap_pass }, logger: false, tls: { rejectUnauthorized: false },
   });
+  client.on('error', () => {});
   await client.connect();
   try {
     const box = await client.mailboxOpen('INBOX');
