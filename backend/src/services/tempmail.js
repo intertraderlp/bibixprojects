@@ -42,7 +42,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS tempmail_messages (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_tempmail_mailbox ON tempmail_messages(mailbox, received_at DESC)');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tempmail_uid ON tempmail_messages(uidvalidity, uid)');
+try { db.exec('ALTER TABLE tempmail_messages ADD COLUMN folder TEXT'); } catch {}
+db.exec('DROP INDEX IF EXISTS idx_tempmail_uid');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tempmail_folder_uid ON tempmail_messages(folder, uidvalidity, uid)');
 
 const getSetting = (k) => db.prepare('SELECT value FROM tempmail_settings WHERE key = ?').get(k)?.value ?? null;
 const setSetting = (k, v) => db.prepare('INSERT INTO tempmail_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP').run(k, v == null ? null : String(v));
@@ -133,33 +135,46 @@ async function pollOnce() {
     let imported = 0;
     try {
       await client.connect();
-      const lock = await client.getMailboxLock('INBOX');
-      try {
-        const uidvalidity = Number(client.mailbox.uidValidity || 0);
-        const storedValidity = Number(getSetting('last_uidvalidity') || 0);
-        let lastUid = storedValidity === uidvalidity ? Number(getSetting('last_uid') || 0) : 0;
-        const uids = await client.search({ uid: `${lastUid + 1}:*` }, { uid: true });
-        const fresh = (uids || []).filter(u => u > lastUid).sort((a, b) => a - b);
-        const done = [];
-        for (const uid of fresh) {
-          try {
-            const msg = await client.fetchOne(String(uid), { source: true, internalDate: true }, { uid: true });
-            if (!msg || !msg.source) continue;
-            const parsed = await simpleParser(msg.source);
-            storeMessage(parsed, { uid, uidvalidity, internalDate: msg.internalDate }, cfg);
-            imported++;
-            done.push(uid);
-          } catch (e) {
-            console.warn('[tempmail] failed to import uid', uid, e.message);
+      // Scan every selectable folder except Sent/Drafts/Trash, so mail that the
+      // server's spam filter moved to Junk/spam still shows up (temp mail wants
+      // everything). Each folder keeps its own uid watermark.
+      const SKIP = /^(sent|drafts?|trash|deleted|archive)/i;
+      let folders = [];
+      try { folders = await client.list(); } catch { folders = [{ path: 'INBOX', name: 'INBOX', flags: new Set() }]; }
+      folders = folders.filter(f => !(f.flags && f.flags.has('\\Noselect')) && !SKIP.test(f.name || f.path) && !/^\[Gmail\]/i.test(f.path));
+      if (!folders.some(f => f.path === 'INBOX')) folders.unshift({ path: 'INBOX' });
+      for (const f of folders) {
+        const keyV = f.path === 'INBOX' ? 'last_uidvalidity' : `last_uidvalidity:${f.path}`;
+        const keyU = f.path === 'INBOX' ? 'last_uid' : `last_uid:${f.path}`;
+        let lock;
+        try { lock = await client.getMailboxLock(f.path); } catch (e) { console.warn('[tempmail] cannot open folder', f.path, e.message); continue; }
+        try {
+          const uidvalidity = Number(client.mailbox.uidValidity || 0);
+          const storedValidity = Number(getSetting(keyV) || 0);
+          let lastUid = storedValidity === uidvalidity ? Number(getSetting(keyU) || 0) : 0;
+          const uids = await client.search({ uid: `${lastUid + 1}:*` }, { uid: true });
+          const fresh = (uids || []).filter(u => u > lastUid).sort((a, b) => a - b);
+          const done = [];
+          for (const uid of fresh) {
+            try {
+              const msg = await client.fetchOne(String(uid), { source: true, internalDate: true }, { uid: true });
+              if (!msg || !msg.source) continue;
+              const parsed = await simpleParser(msg.source);
+              storeMessage(parsed, { uid, uidvalidity, internalDate: msg.internalDate, folder: f.path }, cfg);
+              imported++;
+              done.push(uid);
+            } catch (e) {
+              console.warn('[tempmail] failed to import uid', uid, 'in', f.path, e.message);
+            }
+            lastUid = Math.max(lastUid, uid);
           }
-          lastUid = Math.max(lastUid, uid);
-        }
-        if (done.length && cfg.delete_from_server) {
-          try { await client.messageDelete(done, { uid: true }); } catch (e) { console.warn('[tempmail] delete failed:', e.message); }
-        }
-        setSetting('last_uidvalidity', uidvalidity);
-        setSetting('last_uid', lastUid);
-      } finally { lock.release(); }
+          if (done.length && cfg.delete_from_server) {
+            try { await client.messageDelete(done, { uid: true }); } catch (e) { console.warn('[tempmail] delete failed:', e.message); }
+          }
+          setSetting(keyV, uidvalidity);
+          setSetting(keyU, lastUid);
+        } finally { lock.release(); }
+      }
       state.lastError = null;
     } catch (e) {
       state.lastError = e.message || String(e);
@@ -195,9 +210,9 @@ function storeMessage(parsed, meta, cfg) {
     for (const a of atts) if (a.cid) html = html.split(`cid:${a.cid}`).join(`/api/tempmail/messages/${id}/attachments/${a.index}`);
   }
   const received = parsed.date || meta.internalDate || new Date();
-  db.prepare(`INSERT OR IGNORE INTO tempmail_messages (id, uidvalidity, uid, mailbox, to_addr, from_addr, from_name, subject, text, html, attachments, message_id, received_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    id, meta.uidvalidity, meta.uid, mailbox, to, from.address || null, from.name || null,
+  db.prepare(`INSERT OR IGNORE INTO tempmail_messages (id, folder, uidvalidity, uid, mailbox, to_addr, from_addr, from_name, subject, text, html, attachments, message_id, received_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    id, meta.folder || 'INBOX', meta.uidvalidity, meta.uid, mailbox, to, from.address || null, from.name || null,
     parsed.subject || '(no subject)', parsed.text || null, html, JSON.stringify(atts),
     parsed.messageId || null, new Date(received).toISOString());
 }
