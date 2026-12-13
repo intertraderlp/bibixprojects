@@ -19,13 +19,20 @@ const db = require('../db/database');
 const DATA_DIR = path.join(__dirname, '../../data/tempmail');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-db.exec(`CREATE TABLE IF NOT EXISTS tempmail_settings (
+// Every schema step is non-fatal: this is a side module and must never take
+// the whole app down. In particular NO `DROP INDEX` here: the DB wrapper keeps
+// prepared statements open for the process lifetime, and SQLite answers a DROP
+// on a connection with active cursors with "database table is locked" (which
+// crash-looped production on 2026-12-13).
+function safeExec(sql) { try { db.exec(sql); } catch (e) { if (!/duplicate column/i.test(e.message)) console.warn('[tempmail] schema step skipped:', e.message); } }
+safeExec(`CREATE TABLE IF NOT EXISTS tempmail_settings (
   key TEXT PRIMARY KEY,
   value TEXT,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 )`);
-db.exec(`CREATE TABLE IF NOT EXISTS tempmail_messages (
+safeExec(`CREATE TABLE IF NOT EXISTS tempmail_messages (
   id TEXT PRIMARY KEY,
+  folder TEXT,
   uidvalidity INTEGER,
   uid INTEGER,
   mailbox TEXT NOT NULL,
@@ -41,10 +48,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS tempmail_messages (
   read INTEGER NOT NULL DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 )`);
-db.exec('CREATE INDEX IF NOT EXISTS idx_tempmail_mailbox ON tempmail_messages(mailbox, received_at DESC)');
-try { db.exec('ALTER TABLE tempmail_messages ADD COLUMN folder TEXT'); } catch {}
-db.exec('DROP INDEX IF EXISTS idx_tempmail_uid');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tempmail_folder_uid ON tempmail_messages(folder, uidvalidity, uid)');
+safeExec('CREATE INDEX IF NOT EXISTS idx_tempmail_mailbox ON tempmail_messages(mailbox, received_at DESC)');
+safeExec('ALTER TABLE tempmail_messages ADD COLUMN folder TEXT'); // installs older than the folder column
+// Older installs also carry a UNIQUE(uidvalidity, uid) index; it is left in place
+// (dropping it at boot is what crashed). Folder uidvalidities differ in practice,
+// and INSERT OR IGNORE below tolerates the rare clash.
+safeExec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tempmail_folder_uid ON tempmail_messages(folder, uidvalidity, uid)');
 
 const getSetting = (k) => db.prepare('SELECT value FROM tempmail_settings WHERE key = ?').get(k)?.value ?? null;
 const setSetting = (k, v) => db.prepare('INSERT INTO tempmail_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP').run(k, v == null ? null : String(v));
