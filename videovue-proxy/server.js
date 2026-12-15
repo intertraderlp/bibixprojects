@@ -46,8 +46,8 @@ const SITE_DIR = path.join(__dirname, 'site');
 
 // Google AdSense publisher id, e.g. "ca-pub-1234567890123456". Empty = off.
 // Comes from the ADSENSE_CLIENT env var, or — so a plain git deploy can turn
-// it on without touching the cPanel app settings — from the "pub-…" id in a
-// committed site/ads.txt. The served /ads.txt is always generated from this id.
+// it on without touching the cPanel app settings — from the FIRST "pub-…" id
+// in the committed site/ads.txt. Used only for the meta tag + loader script.
 const ADSENSE_CLIENT = (process.env.ADSENSE_CLIENT || '').trim() || adsenseClientFromFile();
 function adsenseClientFromFile() {
   try {
@@ -136,11 +136,14 @@ function serveSite(req, res, pathOnly) {
   try { p = decodeURIComponent(pathOnly); } catch { return notFound(res, method); }
   if (p.includes('\0') || p.split('/').includes('..')) return notFound(res, method);
 
-  // ads.txt is generated from the publisher id so it can never drift from it.
+  // ads.txt: the committed site/ads.txt verbatim (it may list several
+  // publishers); with no file, a single line generated from ADSENSE_CLIENT.
   if (p === '/ads.txt') {
-    if (!ADSENSE_CLIENT) return notFound(res, method);
-    const pub = ADSENSE_CLIENT.replace(/^ca-/, '');
-    return send(res, 200, 'text/plain; charset=utf-8', `google.com, ${pub}, DIRECT, f08c47fec0942fa0\n`, { 'cache-control': 'public, max-age=86400' });
+    let body = '';
+    try { body = fs.readFileSync(path.join(SITE_DIR, 'ads.txt'), 'utf8').replace(/\r\n?/g, '\n').trim(); } catch {}
+    if (!body && ADSENSE_CLIENT) body = `google.com, ${ADSENSE_CLIENT.replace(/^ca-/, '')}, DIRECT, f08c47fec0942fa0`;
+    if (!body) return notFound(res, method);
+    return send(res, 200, 'text/plain; charset=utf-8', body + '\n', { 'cache-control': 'public, max-age=86400' });
   }
 
   // Canonical clean URLs: /index.html → /, /es/index.html → /es/, /features.html → /features.
