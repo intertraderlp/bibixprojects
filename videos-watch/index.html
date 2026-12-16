@@ -163,10 +163,24 @@
   function fail(title, msg) { $('failTitle').textContent = title; $('failMsg').textContent = msg || ''; showBox('fail'); }
 
   // ── Metadata (public) ───────────────────────────────────────────────────────
-  // start() waits for this so it knows which extension the video needs.
-  const metaReady = fetch(`/api/videos/watch/${share}`).then(async r => {
+  // Informational only: title, description, poster and which extension the
+  // video needs. start() waits for it. Whether the link works is decided by the
+  // play-token request in start(), so a failed metadata call is only remembered
+  // here (metaError) and shown there, after the real check — the page never
+  // flashes "This link is not valid" while the extension check is still running.
+  let metaError = null;
+  async function loadMeta() {
+    let r;
+    try { r = await fetch(`/api/videos/watch/${share}`); }
+    catch { throw Object.assign(new Error('Please check your connection and try again.'), { status: 0 }); }
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { fail('This link is not valid', d.error || 'Ask the person who sent it for a new link.'); return; }
+    if (!r.ok) throw Object.assign(new Error(d.error || 'Ask the person who sent it for a new link.'), { status: r.status });
+    return d;
+  }
+  function failFromMeta(e) {
+    fail(e && e.status === 0 ? 'Cannot reach the server' : 'This link is not valid', e && e.message);
+  }
+  const metaReady = loadMeta().then(d => {
     document.title = d.title + ' · VideoVue';
     $('vTitle').textContent = d.title;
     $('vDesc').textContent = d.description || '';
@@ -179,7 +193,7 @@
     probe.src = thumbUrl;
     if (d.extension && d.extension.url) { ext = d.extension; applyExt(); }
     if (d.status !== 'ready') fail('Not ready yet', d.status === 'processing' ? 'This video is still being processed. Try again in a few minutes.' : 'This video failed to process.');
-  }).catch(() => fail('Cannot reach the server'));
+  }).catch(e => { metaError = e; });
 
   // ── Talk to the extension's content script via window.postMessage ─────────
   // Page → extension: { type:'videovue:request', share, refresh }
@@ -252,15 +266,29 @@
 
   async function start() {
     showBox('checking');
-    await metaReady.catch(() => {});
+    await metaReady;
     let info;
     try { info = await requestToken(false); }
     catch (e) {
+      // The link itself is the problem (metadata said so and no token came):
+      // show that verdict rather than "install the extension".
+      if (metaError) return failFromMeta(metaError);
       if (!IS_MOBILE && (e.message === 'NO_EXTENSION' || e.code === 'EXTENSION_REQUIRED')) return showBox('install');
       if (e.code === 'EXTENSION_NOT_ALLOWED') return fail('Extension not allowed', 'This copy of the extension is not allowed by the server. Install the official VideoVue extension.');
       return fail('Can’t play this video', e.message || 'Please try again.');
     }
     playToken = info.token;
+    // A token was issued, so the link is fine: if the metadata call had failed
+    // (a hiccup), fetch the title and description again in the background.
+    if (metaError) {
+      metaError = null;
+      loadMeta().then(d => {
+        document.title = d.title + ' · VideoVue';
+        $('vTitle').textContent = d.title;
+        $('vDesc').textContent = d.description || '';
+        if (d.extension && d.extension.url) { ext = d.extension; applyExt(); }
+      }).catch(() => {});
+    }
     play(info);
   }
 
