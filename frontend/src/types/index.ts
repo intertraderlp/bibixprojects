@@ -1,6 +1,6 @@
 export type UserRole = 'super_admin' | 'admin' | 'user' | 'readonly';
 
-export type AppModule = 'boards' | 'calendar' | 'bibixbot' | 'scheduling' | 'crm' | 'instagram' | 'linkedin' | 'tiktok' | 'marketing' | 'invoices' | 'extensions' | 'chats' | 'videovue';
+export type AppModule = 'boards' | 'calendar' | 'bibixbot' | 'scheduling' | 'crm' | 'instagram' | 'linkedin' | 'tiktok' | 'marketing' | 'invoices' | 'extensions' | 'chats' | 'videovue' | 'tempmail';
 
 export interface User {
   id: string;
